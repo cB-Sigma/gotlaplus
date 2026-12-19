@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Writing models · gotlaplus</title>
+<meta name="description" content="The primitives available inside a model, and the three rules a model has to follow.">
+<link rel="stylesheet" href="../style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c2410c'/%3E%3Cpath d='M9 22V10h14M16 10v12' stroke='%23fff' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../"><span class="mark">⊤</span>gotlaplus</a>
+  <nav>
+    <a href="../getting-started/">Docs</a>
+    <a href="../examples/">Examples</a>
+    <a href="https://pkg.go.dev/github.com/cB-Sigma/gotlaplus/tla">API</a>
+    <a href="https://github.com/cB-Sigma/gotlaplus">GitHub</a>
+  </nav>
+</header>
+
+<div class="shell">
+  <aside class="side">
+    <details open>
+      <summary>Contents</summary>
+      
+      <p class="sec">Guide</p>
+      <ul>
+        <li><a href="../getting-started/">Getting started</a></li>
+        <li><a href="../writing-models/" aria-current="page">Writing models</a></li>
+        <li><a href="../properties/">Properties</a></li>
+        <li><a href="../traces/">Traces and replay</a></li>
+        <li><a href="../examples/">Examples</a></li>
+        <li><a href="../agents/">With a coding agent</a></li>
+        
+      </ul>
+      
+      <p class="sec">Reference</p>
+      <ul>
+        <li><a href="../tlc/">TLC backend</a></li>
+        <li><a href="../options/">Options and results</a></li>
+        <li><a href="../errors/">Errors</a></li>
+        <li><a href="../limits/">What a pass means</a></li>
+        
+      </ul>
+      
+      <p class="sec">Internals</p>
+      <ul>
+        <li><a href="../how-it-works/">How it works</a></li>
+        
+      </ul>
+      
+    </details>
+  </aside>
+  <main class="doc">
+    <h1>Writing models</h1>
+    <p class="lede">The primitives available inside a model, and the three rules a model has to follow.</p>
+    <p>A model should read like the Go you'd write anyway. Each primitive below behaves like its standard-library counterpart; the difference is that every operation is a point where the checker may switch to another goroutine.</p>
+<table>
+<thead>
+<tr>
+<th>In Go</th>
+<th>In a model</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>go f()</code></td>
+<td><code>tla.Go(f)</code>, <code>tla.GoNamed(&quot;worker&quot;, f)</code></td>
+</tr>
+<tr>
+<td><code>make(chan T, n)</code></td>
+<td><code>tla.NewChan[T](&quot;name&quot;, n)</code></td>
+</tr>
+<tr>
+<td><code>ch &lt;- v</code>, <code>&lt;-ch</code>, <code>close(ch)</code></td>
+<td><code>ch.Send(v)</code>, <code>ch.Recv()</code>, <code>ch.Close()</code></td>
+</tr>
+<tr>
+<td><code>for v := range ch</code></td>
+<td><code>for v := range ch.All()</code></td>
+</tr>
+<tr>
+<td><code>select</code></td>
+<td><code>tla.Select(...)</code></td>
+</tr>
+<tr>
+<td><code>sync.Mutex</code>, <code>sync.RWMutex</code></td>
+<td><code>tla.Mutex</code>, <code>tla.RWMutex</code></td>
+</tr>
+<tr>
+<td><code>sync.WaitGroup</code>, <code>sync.Once</code>, <code>sync.Cond</code></td>
+<td><code>tla.WaitGroup</code>, <code>tla.Once</code>, <code>tla.Cond</code></td>
+</tr>
+<tr>
+<td>a shared variable, <code>atomic.Int64</code> and friends</td>
+<td><code>tla.Var[T]</code></td>
+</tr>
+<tr>
+<td>something the outside world decides</td>
+<td><code>tla.Choose(a, b, c)</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="goroutines">Goroutines</h2>
+<pre class="chroma"><code><span class="line"><span class="cl"><span class="nx">tla</span><span class="p">.</span><span class="nf">Go</span><span class="p">(</span><span class="kd">func</span><span class="p">()</span> <span class="p">{</span> <span class="o">...</span> <span class="p">})</span>
+</span></span><span class="line"><span class="cl"><span class="nx">tla</span><span class="p">.</span><span class="nf">GoNamed</span><span class="p">(</span><span class="s">&#34;coordinator&#34;</span><span class="p">,</span> <span class="kd">func</span><span class="p">()</span> <span class="p">{</span> <span class="o">...</span> <span class="p">})</span>
+</span></span></code></pre><p>Names show up in traces. Unnamed goroutines are called <code>g1</code>, <code>g2</code> and so on, in the order their parent started them. <code>wg.Go(f)</code> on a <code>tla.WaitGroup</code> does <code>Add(1)</code>, starts the goroutine and calls <code>Done</code> when it returns.</p>
+<h2 id="shared-variables">Shared variables</h2>
+<pre class="chroma"><code><span class="line"><span class="cl"><span class="nx">count</span> <span class="o">:=</span> <span class="nx">tla</span><span class="p">.</span><span class="nf">NewVar</span><span class="p">(</span><span class="s">&#34;count&#34;</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl"><span class="nx">v</span> <span class="o">:=</span> <span class="nx">count</span><span class="p">.</span><span class="nf">Load</span><span class="p">()</span>
+</span></span><span class="line"><span class="cl"><span class="nx">count</span><span class="p">.</span><span class="nf">Store</span><span class="p">(</span><span class="nx">v</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl"><span class="nx">count</span><span class="p">.</span><span class="nf">Update</span><span class="p">(</span><span class="kd">func</span><span class="p">(</span><span class="nx">v</span> <span class="kt">int</span><span class="p">)</span> <span class="kt">int</span> <span class="p">{</span> <span class="k">return</span> <span class="nx">v</span> <span class="o">+</span> <span class="mi">1</span> <span class="p">})</span> <span class="c1">// one atomic step
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span><span class="nx">count</span><span class="p">.</span><span class="nf">CompareAndSwap</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span>
+</span></span></code></pre><p><code>Load</code>, <code>Store</code>, <code>Update</code> and <code>CompareAndSwap</code> are each one atomic step. A <code>Load</code> followed by a <code>Store</code> is two steps, and another goroutine can run in between, which is exactly how an unprotected <code>count++</code> behaves.</p>
+<p>A <code>Var</code> can hold any value built from numbers, strings, booleans, structs, arrays, slices, maps and pointers to those. Values are copied in and out, so changing a slice you loaded doesn't change the model's state until you store it back.</p>
+<h2 id="channels">Channels</h2>
+<pre class="chroma"><code><span class="line"><span class="cl"><span class="nx">ch</span> <span class="o">:=</span> <span class="nx">tla</span><span class="p">.</span><span class="nx">NewChan</span><span class="p">[</span><span class="kt">int</span><span class="p">](</span><span class="s">&#34;jobs&#34;</span><span class="p">,</span> <span class="mi">2</span><span class="p">)</span> <span class="c1">// buffered, capacity 2
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span><span class="nx">ch</span><span class="p">.</span><span class="nf">Send</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl"><span class="nx">v</span><span class="p">,</span> <span class="nx">ok</span> <span class="o">:=</span> <span class="nx">ch</span><span class="p">.</span><span class="nf">Recv</span><span class="p">()</span> <span class="c1">// ok is false once the channel is closed and empty
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span><span class="nx">ch</span><span class="p">.</span><span class="nf">Close</span><span class="p">()</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl"><span class="k">for</span> <span class="nx">v</span> <span class="o">:=</span> <span class="k">range</span> <span class="nx">ch</span><span class="p">.</span><span class="nf">All</span><span class="p">()</span> <span class="p">{</span> <span class="o">...</span> <span class="p">}</span>
+</span></span></code></pre><p>Capacity 0 is an unbuffered channel: a send and its matching receive happen together as one step. Sending on a closed channel or closing twice panics, as in Go, and the checker reports the panic with a trace.</p>
+<h2 id="select">Select</h2>
+<pre class="chroma"><code><span class="line"><span class="cl"><span class="nx">tla</span><span class="p">.</span><span class="nf">Select</span><span class="p">(</span>
+</span></span><span class="line"><span class="cl">	<span class="nx">jobs</span><span class="p">.</span><span class="nf">OnRecv</span><span class="p">(</span><span class="kd">func</span><span class="p">(</span><span class="nx">j</span> <span class="nx">Job</span><span class="p">,</span> <span class="nx">ok</span> <span class="kt">bool</span><span class="p">)</span> <span class="p">{</span> <span class="o">...</span> <span class="p">}),</span>
+</span></span><span class="line"><span class="cl">	<span class="nx">results</span><span class="p">.</span><span class="nf">OnSend</span><span class="p">(</span><span class="nx">r</span><span class="p">,</span> <span class="kd">func</span><span class="p">()</span> <span class="p">{</span> <span class="o">...</span> <span class="p">}),</span>
+</span></span><span class="line"><span class="cl">	<span class="nx">tla</span><span class="p">.</span><span class="nf">Default</span><span class="p">(</span><span class="kd">func</span><span class="p">()</span> <span class="p">{</span> <span class="o">...</span> <span class="p">}),</span>
+</span></span><span class="line"><span class="cl"><span class="p">)</span>
+</span></span></code></pre><p>When more than one case can proceed, Go picks one at random; the checker tries each of them. <code>Default</code> runs when no case is ready. <code>Select</code> returns the index of the case that ran.</p>
+<p>A <code>Default</code> case is also the simplest way to model a timeout: &quot;the reply was not there when I looked&quot;.</p>
+<h2 id="locks-and-friends">Locks and friends</h2>
+<pre class="chroma"><code><span class="line"><span class="cl"><span class="kd">var</span> <span class="nx">mu</span> <span class="nx">tla</span><span class="p">.</span><span class="nx">Mutex</span>   <span class="c1">// zero value is ready to use
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span><span class="kd">var</span> <span class="nx">rw</span> <span class="nx">tla</span><span class="p">.</span><span class="nx">RWMutex</span>
+</span></span><span class="line"><span class="cl"><span class="kd">var</span> <span class="nx">wg</span> <span class="nx">tla</span><span class="p">.</span><span class="nx">WaitGroup</span>
+</span></span><span class="line"><span class="cl"><span class="kd">var</span> <span class="nx">once</span> <span class="nx">tla</span><span class="p">.</span><span class="nx">Once</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl"><span class="nx">cond</span> <span class="o">:=</span> <span class="nx">tla</span><span class="p">.</span><span class="nf">NewCond</span><span class="p">(</span><span class="s">&#34;notEmpty&#34;</span><span class="p">,</span> <span class="o">&amp;</span><span class="nx">mu</span><span class="p">)</span>
+</span></span></code></pre><p>All of these work as zero values, like the ones in <code>sync</code>. Each also has a constructor (<code>tla.NewMutex(&quot;fork0&quot;)</code>) that gives it a name for traces; unnamed ones appear as <code>mutex#1</code>, <code>waitgroup#2</code>.</p>
+<p><code>Cond.Signal</code> wakes one waiter, and <code>sync.Cond</code> doesn't promise which, so the checker tries every waiter. That is how the <a href="../examples/#bounded-queue">bounded queue example</a> finds its deadlock.</p>
+<p><code>RWMutex</code> gives a waiting writer priority over new readers, as <code>sync.RWMutex</code> does.</p>
+<h2 id="choices-the-environment-makes">Choices the environment makes</h2>
+<pre class="chroma"><code><span class="line"><span class="cl"><span class="k">if</span> <span class="nx">tla</span><span class="p">.</span><span class="nf">Choose</span><span class="p">(</span><span class="kc">true</span><span class="p">,</span> <span class="kc">false</span><span class="p">)</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">	<span class="c1">// the participant votes yes
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span><span class="p">}</span> <span class="k">else</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">	<span class="c1">// it votes no
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span><span class="p">}</span>
+</span></span></code></pre><p><code>tla.Choose</code> returns one of its arguments, and the checker explores every one. Use it for anything that isn't up to your code: which request arrives, whether a message is dropped, whether a node crashes here.</p>
+<h2 id="marking-a-step">Marking a step</h2>
+<pre class="chroma"><code><span class="line"><span class="cl"><span class="nx">tla</span><span class="p">.</span><span class="nf">Yield</span><span class="p">(</span><span class="s">&#34;flushed to disk&#34;</span><span class="p">)</span>
+</span></span></code></pre><p><code>Yield</code> does nothing except let other goroutines run at that point. It is useful when the real system does something non-atomic that your model otherwise treats as one step.</p>
+<h2 id="three-rules">Three rules</h2>
+<p><strong>Shared data goes through <code>tla</code> types.</strong> The checker tracks the state of <code>tla</code> objects and nothing else. If one goroutine writes a plain Go variable and another reads it, the checker can't see that, and you'll get an error telling you so as soon as it changes what a goroutine does. Local variables that only one goroutine touches are fine.</p>
+<p><strong>Start goroutines with <code>tla.Go</code>.</strong> A plain <code>go</code> statement creates a goroutine the scheduler doesn't control. The first time such a goroutine touches a <code>tla</code> object, the check stops with an error pointing at the line.</p>
+<p><strong>Be deterministic.</strong> Given the same schedule, the model must do the same thing. That rules out ranging over a map to decide what to do, reading the clock, and <code>math/rand</code>. When you want nondeterminism, say so with <code>tla.Choose</code>, and the checker will cover every branch.</p>
+<p><a href="../errors/">When the checker says no</a> lists the exact messages you'll see if a model breaks one of these.</p>
+
+    <nav class="pager">
+      <a class="prev" href="../getting-started/"><small>Previous</small>Getting started</a>
+      <a class="next" href="../properties/"><small>Next</small>Properties</a>
+    </nav>
+  </main>
+</div>
+
+<footer class="foot">
+  <span>MIT licensed. <a href="https://github.com/cB-Sigma/gotlaplus">Source on GitHub</a>.</span>
+  <span><a href="../llms.txt">Docs as plain text</a></span>
+</footer>
+<script>
+
+if (window.matchMedia("(max-width: 860px)").matches) {
+  var d = document.querySelector(".side details");
+  if (d) d.removeAttribute("open");
+}
+</script>
+</body>
+</html>

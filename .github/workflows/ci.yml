@@ -45,3 +45,17 @@ jobs:
         run: go test ./conformance ./tla -count=1 -run 'EnginesAgree|TLC|CrossCheck|Export|Backend' -v
         env:
           GOTLA_TLC_DOWNLOAD: "1"
+
+  docs:
+    # The site in docs/ is generated from site/content. Fail if someone edited
+    # the source without rebuilding.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: rebuild
+        run: cd site && go run . ../docs
+      - name: docs/ is up to date
+        run: git diff --exit-code -- docs

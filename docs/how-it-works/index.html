@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How it works · gotlaplus</title>
+<meta name="description" content="The scheduler, the search, and how states are told apart. Not needed to use the checker, but useful when a result surprises you.">
+<link rel="stylesheet" href="../style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c2410c'/%3E%3Cpath d='M9 22V10h14M16 10v12' stroke='%23fff' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../"><span class="mark">⊤</span>gotlaplus</a>
+  <nav>
+    <a href="../getting-started/">Docs</a>
+    <a href="../examples/">Examples</a>
+    <a href="https://pkg.go.dev/github.com/cB-Sigma/gotlaplus/tla">API</a>
+    <a href="https://github.com/cB-Sigma/gotlaplus">GitHub</a>
+  </nav>
+</header>
+
+<div class="shell">
+  <aside class="side">
+    <details open>
+      <summary>Contents</summary>
+      
+      <p class="sec">Guide</p>
+      <ul>
+        <li><a href="../getting-started/">Getting started</a></li>
+        <li><a href="../writing-models/">Writing models</a></li>
+        <li><a href="../properties/">Properties</a></li>
+        <li><a href="../traces/">Traces and replay</a></li>
+        <li><a href="../examples/">Examples</a></li>
+        <li><a href="../agents/">With a coding agent</a></li>
+        
+      </ul>
+      
+      <p class="sec">Reference</p>
+      <ul>
+        <li><a href="../tlc/">TLC backend</a></li>
+        <li><a href="../options/">Options and results</a></li>
+        <li><a href="../errors/">Errors</a></li>
+        <li><a href="../limits/">What a pass means</a></li>
+        
+      </ul>
+      
+      <p class="sec">Internals</p>
+      <ul>
+        <li><a href="../how-it-works/" aria-current="page">How it works</a></li>
+        
+      </ul>
+      
+    </details>
+  </aside>
+  <main class="doc">
+    <h1>How it works</h1>
+    <p class="lede">The scheduler, the search, and how states are told apart. Not needed to use the checker, but useful when a result surprises you.</p>
+    <h2 id="one-goroutine-at-a-time">One goroutine at a time</h2>
+<p>Every model goroutine is a real goroutine, but the checker only ever lets one of them run. They are run as coroutines (Go's <code>iter.Pull</code>), so switching between them is a direct hand-off with no locks and no OS scheduling involved.</p>
+<p>When a goroutine calls a <code>tla</code> operation, say <code>mu.Lock()</code>, it doesn't perform it. It publishes a description of what it wants to do and parks. Once every goroutine is parked, the scheduler has the complete picture: for each goroutine, the operation it is waiting to perform.</p>
+<p>From that it works out which operations are <strong>enabled</strong>. A <code>Lock</code> is enabled when the mutex is free. A buffered <code>Send</code> is enabled when there is room. An unbuffered <code>Send</code> is enabled only together with a matching <code>Recv</code> in another goroutine, and the pair is a single step. A <code>Select</code> contributes one option per ready case, or its default when none is ready.</p>
+<p>The scheduler picks one enabled operation, applies its effect to the shared state, and lets that goroutine run until its next operation. That is one <strong>step</strong>. A state where goroutines remain and nothing is enabled is a deadlock.</p>
+<p>Knowing what each goroutine is about to do before choosing is what makes deadlock detection exact, and it is what lets a blocked goroutine simply not be scheduled.</p>
+<h2 id="searching">Searching</h2>
+<p>Goroutines can't be snapshotted or rewound, so the search is by re-execution. A schedule is a list of choices. To explore a schedule, the checker runs the model from the top and makes those choices in order.</p>
+<p>The search is breadth-first: all schedules of length 1, then length 2, and so on. The first violation found is therefore one with the fewest steps possible, which is why traces are short.</p>
+<p>After running a schedule, the checker computes a fingerprint of the state it ended in. If that state has been seen before, by a different route, it isn't expanded again. Without this the search would enumerate every interleaving; with it, the search enumerates states, and many interleavings lead to the same one.</p>
+<h2 id="what-a-state-is">What a state is</h2>
+<p>Two things:</p>
+<ol>
+<li><strong>The value of every <code>tla</code> object</strong>: variable contents, channel buffers, who holds each lock, counters, waiters. Values are encoded canonically, so two maps with the same entries are the same state regardless of insertion order.</li>
+<li><strong>For each goroutine, a hash of everything it has observed so far</strong>: each operation it performed and what came back.</li>
+</ol>
+<p>The second part stands in for the goroutine's program counter and local variables, which the checker can't read. The reasoning is that a deterministic goroutine's future depends only on its code and on what it has seen. Two goroutines that have observed the same sequence of results are in the same place with the same locals.</p>
+<p>That reasoning has a premise, namely that the goroutine has no other inputs. So the checker tests it. It remembers what each goroutine did next after each history, and if the same history is ever followed by a different operation, it <a href="../errors/#state-the-checker-cant-see">stops with an error</a> instead of continuing on a false assumption. It also verifies, each time it re-executes a schedule, that the state it reaches is the one it reached before.</p>
+<h2 id="replay">Replay</h2>
+<p>A replay token is the list of choices: at step <em>n</em>, take the <em>k</em>-th enabled operation, where enabled operations are listed in a fixed canonical order. Running a token is the same re-execution the search does, with recording switched on to capture descriptions, source locations and state after each step.</p>
+<h2 id="the-tlc-bridge">The TLC bridge</h2>
+<p>For TLC, the native engine explores the model completely and records an automaton for each goroutine: a node per history, and an edge per (operation, observed result) leading to the next node. Go values become opaque constants; TLC only needs to know whether two values are equal.</p>
+<p>The generated module contains these automata as tables, together with a fixed TLA+ definition of each primitive's enabling condition and effect. TLC's <code>Next</code> relation is built from those definitions, so TLC computes for itself which steps are possible and where they lead. Its counterexample, a sequence of (goroutine, operation) pairs, is then replayed natively to produce the Go trace.</p>
+<p><a href="../tlc/#what-tlc-does-and-doesnt-verify">Checking with TLC</a> covers what this does and doesn't independently confirm.</p>
+<h2 id="further-reading">Further reading</h2>
+<p><a href="https://github.com/cB-Sigma/gotlaplus/blob/main/DESIGN.md">DESIGN.md</a> in the repository goes deeper, including the alternatives that were considered.</p>
+<p>The ideas here are borrowed. Controlling a scheduler by intercepting synchronisation operations goes back to Microsoft Research's CHESS. Drop-in replacements for the standard primitives is the approach of <a href="https://github.com/tokio-rs/loom">Loom</a> for Rust. Breadth-first search over fingerprinted states is how TLC works. <a href="https://github.com/aidenybai/tla-ts">TLA-ts</a> brought the idea to TypeScript and prompted this project.</p>
+
+    <nav class="pager">
+      <a class="prev" href="../limits/"><small>Previous</small>What a pass means</a>
+      
+    </nav>
+  </main>
+</div>
+
+<footer class="foot">
+  <span>MIT licensed. <a href="https://github.com/cB-Sigma/gotlaplus">Source on GitHub</a>.</span>
+  <span><a href="../llms.txt">Docs as plain text</a></span>
+</footer>
+<script>
+
+if (window.matchMedia("(max-width: 860px)").matches) {
+  var d = document.querySelector(".side details");
+  if (d) d.removeAttribute("open");
+}
+</script>
+</body>
+</html>

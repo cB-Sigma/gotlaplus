@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>When the checker says no · gotlaplus</title>
+<meta name="description" content="The checker refuses models it can&#39;t check correctly. These are the messages, what causes them, and what to do.">
+<link rel="stylesheet" href="../style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c2410c'/%3E%3Cpath d='M9 22V10h14M16 10v12' stroke='%23fff' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../"><span class="mark">⊤</span>gotlaplus</a>
+  <nav>
+    <a href="../getting-started/">Docs</a>
+    <a href="../examples/">Examples</a>
+    <a href="https://pkg.go.dev/github.com/cB-Sigma/gotlaplus/tla">API</a>
+    <a href="https://github.com/cB-Sigma/gotlaplus">GitHub</a>
+  </nav>
+</header>
+
+<div class="shell">
+  <aside class="side">
+    <details open>
+      <summary>Contents</summary>
+      
+      <p class="sec">Guide</p>
+      <ul>
+        <li><a href="../getting-started/">Getting started</a></li>
+        <li><a href="../writing-models/">Writing models</a></li>
+        <li><a href="../properties/">Properties</a></li>
+        <li><a href="../traces/">Traces and replay</a></li>
+        <li><a href="../examples/">Examples</a></li>
+        <li><a href="../agents/">With a coding agent</a></li>
+        
+      </ul>
+      
+      <p class="sec">Reference</p>
+      <ul>
+        <li><a href="../tlc/">TLC backend</a></li>
+        <li><a href="../options/">Options and results</a></li>
+        <li><a href="../errors/" aria-current="page">Errors</a></li>
+        <li><a href="../limits/">What a pass means</a></li>
+        
+      </ul>
+      
+      <p class="sec">Internals</p>
+      <ul>
+        <li><a href="../how-it-works/">How it works</a></li>
+        
+      </ul>
+      
+    </details>
+  </aside>
+  <main class="doc">
+    <h1>When the checker says no</h1>
+    <p class="lede">The checker refuses models it can&#39;t check correctly. These are the messages, what causes them, and what to do.</p>
+    <p>A model checker that quietly skips part of the state space is worse than none, because its passes can't be trusted. So gotlaplus has one rule for anything it can't handle: stop, and say why. None of the situations below produce a pass.</p>
+<p>These come back as <code>Result.Err</code>. Under <code>tla.Check</code> they fail the test with <code>tla: cannot check this model: ...</code>.</p>
+<h2 id="a-goroutine-the-checker-doesnt-control">A goroutine the checker doesn't control</h2>
+<pre><code>Var.Store at model_test.go:14 was called from a goroutine the checker does not control.
+Start model goroutines with tla.Go (or WaitGroup.Go), not the go statement
+</code></pre>
+<p><strong>Cause.</strong> The model used a plain <code>go</code> statement, and that goroutine touched a <code>tla</code> object.</p>
+<p><strong>Fix.</strong> <code>tla.Go(f)</code> instead of <code>go f()</code>.</p>
+<h2 id="state-the-checker-cant-see">State the checker can't see</h2>
+<pre><code>goroutine main is about to store out at model_test.go:21, but in another execution it had
+seen exactly the same results from its tla operations and did something different. It is
+reading state the checker cannot see: most often a plain variable that another goroutine
+writes, otherwise map iteration order, time or randomness. ...
+</code></pre>
+<p><strong>Cause.</strong> The checker identifies a state by the contents of the <code>tla</code> objects and by what each goroutine has seen through <code>tla</code> operations. Here a goroutine saw the same things twice and behaved differently, so something else is feeding into its decisions. The usual culprit looks like this:</p>
+<pre class="chroma"><code><span class="line"><span class="cl"><span class="nx">result</span> <span class="o">:=</span> <span class="mi">0</span>                         <span class="c1">// plain variable
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span><span class="nx">wg</span><span class="p">.</span><span class="nf">Go</span><span class="p">(</span><span class="kd">func</span><span class="p">()</span> <span class="p">{</span> <span class="nx">result</span> <span class="p">=</span> <span class="nx">x</span><span class="p">.</span><span class="nf">Load</span><span class="p">()</span> <span class="p">})</span> <span class="c1">// written by one goroutine
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span><span class="nx">wg</span><span class="p">.</span><span class="nf">Wait</span><span class="p">()</span>
+</span></span><span class="line"><span class="cl"><span class="nx">out</span><span class="p">.</span><span class="nf">Store</span><span class="p">(</span><span class="nx">result</span><span class="p">)</span>                   <span class="c1">// read by another
+</span></span></span></code></pre><p>That is valid Go, since the <code>WaitGroup</code> makes it race-free. But <code>result</code> is invisible to the checker, and two states that differ only in <code>result</code> would be treated as the same one.</p>
+<p><strong>Fix.</strong> Make it a <code>tla.Var</code>, or send it over a <code>tla.Chan</code>. If the cause is map iteration, sort the keys. If you wanted a random choice, use <code>tla.Choose</code>.</p>
+<p>This check fires when the hidden state changes what a goroutine does next. Hidden state that never influences a <code>tla</code> operation is harmless and isn't reported.</p>
+<h2 id="a-goroutine-that-never-comes-back">A goroutine that never comes back</h2>
+<pre><code>goroutine main did not reach a tla operation within 10s (its last operation was at
+model_test.go:12). It is probably blocked on a real channel, sync primitive or sleep,
+or looping without any tla operation; model code must use the tla equivalents.
+The stuck goroutines have been abandoned
+</code></pre>
+<p><strong>Cause.</strong> A model goroutine is blocked on something real (<code>&lt;-ch</code> on an ordinary channel, <code>sync.Mutex</code>, <code>time.Sleep</code>), or is in a loop that never calls into <code>tla</code>.</p>
+<p><strong>Fix.</strong> Use the <code>tla</code> equivalents. <code>tla.Watchdog(d)</code> changes the timeout.</p>
+<p>Go can't kill a goroutine, so the stuck ones are abandoned, and further checks in the same process are refused, since those goroutines could wake up and interfere. Fix the model and rerun.</p>
+<h2 id="a-value-that-cant-be-part-of-the-state">A value that can't be part of the state</h2>
+<pre><code>cannot fingerprint a value of kind func (type func()): model state may hold numbers,
+strings, bools, structs, arrays, slices, maps and pointers to those, but not funcs,
+channels or unsafe pointers
+</code></pre>
+<p><strong>Cause.</strong> A <code>tla.Var</code> or <code>tla.Chan</code> holds a function, a real channel or an unsafe pointer. The checker has to compare states for equality, and those can't be compared.</p>
+<p><strong>Fix.</strong> Store data that describes the thing (an enum, an id) rather than the thing itself.</p>
+<h2 id="scheduling-inside-an-invariant">Scheduling inside an invariant</h2>
+<pre><code>Var.Store is a scheduling operation and cannot be used inside an invariant; read state with Load
+</code></pre>
+<p>Invariants read state; they can't change it or block. Use <code>Load</code> on variables and <code>Len</code> on channels.</p>
+<h2 id="the-search-didnt-finish">The search didn't finish</h2>
+<pre><code>tla: search incomplete: reached the bound of 1000000 states after 1000000 states (depth 41).
+Nothing was found, but not every state was explored; shrink the model or raise the bound.
+</code></pre>
+<p><strong>Cause.</strong> The model is bigger than the budget, or it is infinite: a goroutine that loops forever, or a counter that keeps growing, never runs out of new states.</p>
+<p><strong>Fix.</strong> Usually to shrink the model: fewer goroutines, fewer iterations, smaller buffers. Bound every loop. Raise <code>tla.MaxStates</code> only if you know the model is finite and just large.</p>
+<h2 id="a-replay-token-that-doesnt-fit">A replay token that doesn't fit</h2>
+<pre><code>the replay token does not fit this model: step 7 picks transition 2 but only 2 are
+enabled there. The model has changed since the token was recorded
+</code></pre>
+<p>The model was edited after the token was produced. Run the full check again to get a current token.</p>
+<h2 id="tfatal-inside-a-model"><code>t.Fatal</code> inside a model</h2>
+<pre><code>a model goroutine ended the search by calling runtime.Goexit (t.Fatal and t.FailNow do this);
+use tla.Assert inside models
+</code></pre>
+<p><code>t.Fatal</code> ends the calling goroutine, and inside a model that goroutine belongs to the checker. Use <code>tla.Assert</code>.</p>
+<h2 id="using-tla-outside-a-model">Using <code>tla</code> outside a model</h2>
+<pre><code>panic: tla: Var.Load used outside a model; call it from the function passed to tla.Check or tla.Run
+</code></pre>
+<p>Operations only make sense while a check is running. Constructors such as <code>tla.NewVar</code> can be called anywhere, but the object must be used inside the model function.</p>
+<h2 id="tlc-mode">TLC mode</h2>
+<table>
+<thead>
+<tr>
+<th>Message starts with</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>the TLC backend needs tla2tools.jar</code></td>
+<td>set <code>GOTLA_TLA2TOOLS</code>, or <code>GOTLA_TLC_DOWNLOAD=1</code></td>
+</tr>
+<tr>
+<td><code>the TLC backend needs Java</code></td>
+<td>install Java or set <code>GOTLA_JAVA</code></td>
+</tr>
+<tr>
+<td><code>this model cannot be exported to TLA+</code></td>
+<td>the model breaks one of the <a href="../tlc/#extra-requirements-in-tlc-mode">extra requirements</a>; it still checks natively</td>
+</tr>
+<tr>
+<td><code>the engines disagree</code></td>
+<td>under <code>CrossCheck</code>, the two engines reached different results. This would be a bug in gotlaplus; please <a href="https://github.com/cB-Sigma/gotlaplus/issues">report it</a> with the model</td>
+</tr>
+</tbody>
+</table>
+
+    <nav class="pager">
+      <a class="prev" href="../options/"><small>Previous</small>Options and results</a>
+      <a class="next" href="../limits/"><small>Next</small>What a pass means</a>
+    </nav>
+  </main>
+</div>
+
+<footer class="foot">
+  <span>MIT licensed. <a href="https://github.com/cB-Sigma/gotlaplus">Source on GitHub</a>.</span>
+  <span><a href="../llms.txt">Docs as plain text</a></span>
+</footer>
+<script>
+
+if (window.matchMedia("(max-width: 860px)").matches) {
+  var d = document.querySelector(".side details");
+  if (d) d.removeAttribute("open");
+}
+</script>
+</body>
+</html>

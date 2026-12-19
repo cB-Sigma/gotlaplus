@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Properties · gotlaplus</title>
+<meta name="description" content="What the checker verifies: invariants, assertions, deadlock and panics.">
+<link rel="stylesheet" href="../style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c2410c'/%3E%3Cpath d='M9 22V10h14M16 10v12' stroke='%23fff' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../"><span class="mark">⊤</span>gotlaplus</a>
+  <nav>
+    <a href="../getting-started/">Docs</a>
+    <a href="../examples/">Examples</a>
+    <a href="https://pkg.go.dev/github.com/cB-Sigma/gotlaplus/tla">API</a>
+    <a href="https://github.com/cB-Sigma/gotlaplus">GitHub</a>
+  </nav>
+</header>
+
+<div class="shell">
+  <aside class="side">
+    <details open>
+      <summary>Contents</summary>
+      
+      <p class="sec">Guide</p>
+      <ul>
+        <li><a href="../getting-started/">Getting started</a></li>
+        <li><a href="../writing-models/">Writing models</a></li>
+        <li><a href="../properties/" aria-current="page">Properties</a></li>
+        <li><a href="../traces/">Traces and replay</a></li>
+        <li><a href="../examples/">Examples</a></li>
+        <li><a href="../agents/">With a coding agent</a></li>
+        
+      </ul>
+      
+      <p class="sec">Reference</p>
+      <ul>
+        <li><a href="../tlc/">TLC backend</a></li>
+        <li><a href="../options/">Options and results</a></li>
+        <li><a href="../errors/">Errors</a></li>
+        <li><a href="../limits/">What a pass means</a></li>
+        
+      </ul>
+      
+      <p class="sec">Internals</p>
+      <ul>
+        <li><a href="../how-it-works/">How it works</a></li>
+        
+      </ul>
+      
+    </details>
+  </aside>
+  <main class="doc">
+    <h1>Properties</h1>
+    <p class="lede">What the checker verifies: invariants, assertions, deadlock and panics.</p>
+    <h2 id="invariants">Invariants</h2>
+<p>An invariant is a condition that must hold in every state the model can reach, not only at the end.</p>
+<pre class="chroma"><code><span class="line"><span class="cl"><span class="nx">tla</span><span class="p">.</span><span class="nf">Invariant</span><span class="p">(</span><span class="s">&#34;queue never exceeds its capacity&#34;</span><span class="p">,</span> <span class="kd">func</span><span class="p">()</span> <span class="kt">bool</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">	<span class="k">return</span> <span class="nb">len</span><span class="p">(</span><span class="nx">items</span><span class="p">.</span><span class="nf">Load</span><span class="p">())</span> <span class="o">&lt;=</span> <span class="nx">capacity</span>
+</span></span><span class="line"><span class="cl"><span class="p">})</span>
+</span></span></code></pre><p>Register it at the top of the model, after creating the objects it reads. From then on the checker evaluates it after every step of every schedule. Inside the function, <code>Load</code> on a <code>Var</code> and <code>Len</code> on a <code>Chan</code> read the current state without counting as a step. An invariant must only read: scheduling operations such as <code>Store</code>, <code>Lock</code> or <code>Send</code> are rejected there.</p>
+<p>Two-phase commit's atomicity property is a typical one:</p>
+<pre class="chroma"><code><span class="line"><span class="cl"><span class="nx">tla</span><span class="p">.</span><span class="nf">Invariant</span><span class="p">(</span><span class="s">&#34;atomicity: no commit alongside an abort&#34;</span><span class="p">,</span> <span class="kd">func</span><span class="p">()</span> <span class="kt">bool</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">	<span class="kd">var</span> <span class="nx">anyCommitted</span><span class="p">,</span> <span class="nx">anyAborted</span> <span class="kt">bool</span>
+</span></span><span class="line"><span class="cl">	<span class="k">for</span> <span class="nx">_</span><span class="p">,</span> <span class="nx">s</span> <span class="o">:=</span> <span class="k">range</span> <span class="nx">states</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">		<span class="k">switch</span> <span class="nx">s</span><span class="p">.</span><span class="nf">Load</span><span class="p">()</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">		<span class="k">case</span> <span class="nx">committed</span><span class="p">:</span>
+</span></span><span class="line"><span class="cl">			<span class="nx">anyCommitted</span> <span class="p">=</span> <span class="kc">true</span>
+</span></span><span class="line"><span class="cl">		<span class="k">case</span> <span class="nx">aborted</span><span class="p">:</span>
+</span></span><span class="line"><span class="cl">			<span class="nx">anyAborted</span> <span class="p">=</span> <span class="kc">true</span>
+</span></span><span class="line"><span class="cl">		<span class="p">}</span>
+</span></span><span class="line"><span class="cl">	<span class="p">}</span>
+</span></span><span class="line"><span class="cl">	<span class="k">return</span> <span class="p">!(</span><span class="nx">anyCommitted</span> <span class="o">&amp;&amp;</span> <span class="nx">anyAborted</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl"><span class="p">})</span>
+</span></span></code></pre><p>When it fails, the trace ends at the first state that breaks it:</p>
+<pre><code>tla: invariant &quot;x stays small&quot; violated
+shortest schedule: 2 steps (4 states explored in 400µs)
+
+         initial state
+       x = 0
+  1  g1  update x: 0 -&gt; 1  model_test.go:38
+       x = 1
+  2  g2  update x: 1 -&gt; 2  model_test.go:39
+       x = 2
+</code></pre>
+<h2 id="assertions">Assertions</h2>
+<p>An assertion is a condition at one point in the code.</p>
+<pre class="chroma"><code><span class="line"><span class="cl"><span class="nx">got</span> <span class="o">:=</span> <span class="nx">count</span><span class="p">.</span><span class="nf">Load</span><span class="p">()</span>
+</span></span><span class="line"><span class="cl"><span class="nx">tla</span><span class="p">.</span><span class="nf">Assert</span><span class="p">(</span><span class="nx">got</span> <span class="o">==</span> <span class="mi">2</span><span class="p">,</span> <span class="s">&#34;lost update: count is %d after 2 increments&#34;</span><span class="p">,</span> <span class="nx">got</span><span class="p">)</span>
+</span></span></code></pre><p>Use an assertion when the property is about a moment (&quot;after <code>Wait</code> returns, the count is 2&quot;) and an invariant when it is about all moments (&quot;the count never exceeds 2&quot;). Use <code>tla.Assert</code> rather than <code>t.Fatal</code> inside a model: the checker needs to see the failure to produce a trace for it.</p>
+<h2 id="deadlock">Deadlock</h2>
+<p>If some goroutine hasn't finished and no goroutine can take a step, that's a deadlock. There is nothing to declare; it is always checked. The report says what each goroutine was waiting for:</p>
+<pre><code>tla: deadlock: no goroutine can make progress
+shortest schedule: 6 steps (29 states explored in 3.6ms)
+  main is blocked at philosophers.go:38: wait for waitgroup#1
+  phil0 is blocked at philosophers.go:32: lock fork1
+  phil1 is blocked at philosophers.go:32: lock fork2
+  phil2 is blocked at philosophers.go:32: lock fork0
+</code></pre>
+<p>Some models are meant to end with goroutines still waiting, such as a server loop blocked on a channel nobody will write to again. Pass <code>tla.IgnoreDeadlock()</code> for those.</p>
+<h2 id="panics">Panics</h2>
+<p>A panic anywhere in the model is a violation, reported with the schedule that led to it and the stack of your own frames:</p>
+<pre><code>tla: panic in model: send on closed channel ch
+shortest schedule: 2 steps (3 states explored in 200µs)
+
+           initial state
+       ch = []
+  1  main  close ch                          model_test.go:45
+       ch = [] closed
+  2  g1    send ch &lt;- 1 on a closed channel  model_test.go:44
+</code></pre>
+<p>The primitives panic where their real counterparts do: send on a closed channel, closing a closed channel, unlocking a mutex that isn't locked, a <code>WaitGroup</code> counter going negative. A nil-map write or an index out of range in your own code is caught the same way.</p>
+<h2 id="not-yet-liveness">Not yet: liveness</h2>
+<p>&quot;Every request is eventually answered&quot; is a liveness property, and checking it needs fairness assumptions and cycle detection that aren't built yet. Deadlock detection covers the most common way such properties fail (everything stops), but a model that spins forever without making progress is not detected as a failure. It is on the roadmap.</p>
+
+    <nav class="pager">
+      <a class="prev" href="../writing-models/"><small>Previous</small>Writing models</a>
+      <a class="next" href="../traces/"><small>Next</small>Traces and replay</a>
+    </nav>
+  </main>
+</div>
+
+<footer class="foot">
+  <span>MIT licensed. <a href="https://github.com/cB-Sigma/gotlaplus">Source on GitHub</a>.</span>
+  <span><a href="../llms.txt">Docs as plain text</a></span>
+</footer>
+<script>
+
+if (window.matchMedia("(max-width: 860px)").matches) {
+  var d = document.querySelector(".side details");
+  if (d) d.removeAttribute("open");
+}
+</script>
+</body>
+</html>

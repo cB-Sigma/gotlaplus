@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Getting started · gotlaplus</title>
+<meta name="description" content="Install the package, write a first model, break it, fix it.">
+<link rel="stylesheet" href="../style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c2410c'/%3E%3Cpath d='M9 22V10h14M16 10v12' stroke='%23fff' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../"><span class="mark">⊤</span>gotlaplus</a>
+  <nav>
+    <a href="../getting-started/">Docs</a>
+    <a href="../examples/">Examples</a>
+    <a href="https://pkg.go.dev/github.com/cB-Sigma/gotlaplus/tla">API</a>
+    <a href="https://github.com/cB-Sigma/gotlaplus">GitHub</a>
+  </nav>
+</header>
+
+<div class="shell">
+  <aside class="side">
+    <details open>
+      <summary>Contents</summary>
+      
+      <p class="sec">Guide</p>
+      <ul>
+        <li><a href="../getting-started/" aria-current="page">Getting started</a></li>
+        <li><a href="../writing-models/">Writing models</a></li>
+        <li><a href="../properties/">Properties</a></li>
+        <li><a href="../traces/">Traces and replay</a></li>
+        <li><a href="../examples/">Examples</a></li>
+        <li><a href="../agents/">With a coding agent</a></li>
+        
+      </ul>
+      
+      <p class="sec">Reference</p>
+      <ul>
+        <li><a href="../tlc/">TLC backend</a></li>
+        <li><a href="../options/">Options and results</a></li>
+        <li><a href="../errors/">Errors</a></li>
+        <li><a href="../limits/">What a pass means</a></li>
+        
+      </ul>
+      
+      <p class="sec">Internals</p>
+      <ul>
+        <li><a href="../how-it-works/">How it works</a></li>
+        
+      </ul>
+      
+    </details>
+  </aside>
+  <main class="doc">
+    <h1>Getting started</h1>
+    <p class="lede">Install the package, write a first model, break it, fix it.</p>
+    <h2 id="install">Install</h2>
+<pre class="chroma"><code><span class="line"><span class="cl">go get github.com/cB-Sigma/gotlaplus
+</span></span></code></pre><p>You need Go 1.23 or newer. That's the whole setup: the checker is a library, and it has no dependencies of its own.</p>
+<h2 id="a-first-model">A first model</h2>
+<p>A model is a function. Inside it you use the <code>tla</code> package's versions of Go's concurrency primitives, so the checker can see every operation and decide what runs next.</p>
+<p>Here are two goroutines incrementing a counter without a lock:</p>
+<pre class="chroma"><code><span class="line"><span class="cl"><span class="kn">package</span> <span class="nx">counter</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl"><span class="kn">import</span> <span class="p">(</span>
+</span></span><span class="line"><span class="cl">	<span class="s">&#34;testing&#34;</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl">	<span class="s">&#34;github.com/cB-Sigma/gotlaplus/tla&#34;</span>
+</span></span><span class="line"><span class="cl"><span class="p">)</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl"><span class="kd">func</span> <span class="nf">TestCounter</span><span class="p">(</span><span class="nx">t</span> <span class="o">*</span><span class="nx">testing</span><span class="p">.</span><span class="nx">T</span><span class="p">)</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">	<span class="nx">tla</span><span class="p">.</span><span class="nf">Check</span><span class="p">(</span><span class="nx">t</span><span class="p">,</span> <span class="kd">func</span><span class="p">()</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">		<span class="nx">count</span> <span class="o">:=</span> <span class="nx">tla</span><span class="p">.</span><span class="nf">NewVar</span><span class="p">(</span><span class="s">&#34;count&#34;</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl">		<span class="kd">var</span> <span class="nx">wg</span> <span class="nx">tla</span><span class="p">.</span><span class="nx">WaitGroup</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl">		<span class="k">for</span> <span class="nx">i</span> <span class="o">:=</span> <span class="mi">0</span><span class="p">;</span> <span class="nx">i</span> <span class="p">&lt;</span> <span class="mi">2</span><span class="p">;</span> <span class="nx">i</span><span class="o">++</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">			<span class="nx">wg</span><span class="p">.</span><span class="nf">Go</span><span class="p">(</span><span class="kd">func</span><span class="p">()</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">				<span class="nx">v</span> <span class="o">:=</span> <span class="nx">count</span><span class="p">.</span><span class="nf">Load</span><span class="p">()</span>
+</span></span><span class="line"><span class="cl">				<span class="nx">count</span><span class="p">.</span><span class="nf">Store</span><span class="p">(</span><span class="nx">v</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl">			<span class="p">})</span>
+</span></span><span class="line"><span class="cl">		<span class="p">}</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl">		<span class="nx">wg</span><span class="p">.</span><span class="nf">Wait</span><span class="p">()</span>
+</span></span><span class="line"><span class="cl">		<span class="nx">got</span> <span class="o">:=</span> <span class="nx">count</span><span class="p">.</span><span class="nf">Load</span><span class="p">()</span>
+</span></span><span class="line"><span class="cl">		<span class="nx">tla</span><span class="p">.</span><span class="nf">Assert</span><span class="p">(</span><span class="nx">got</span> <span class="o">==</span> <span class="mi">2</span><span class="p">,</span> <span class="s">&#34;lost update: count is %d after 2 increments&#34;</span><span class="p">,</span> <span class="nx">got</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl">	<span class="p">})</span>
+</span></span><span class="line"><span class="cl"><span class="p">}</span>
+</span></span></code></pre><p><code>tla.Check</code> runs the function many times, once per schedule it needs to look at, and fails the test if any of them breaks a property. Run it:</p>
+<pre class="chroma"><code><span class="line"><span class="cl">go <span class="nb">test</span>
+</span></span></code></pre><pre><code>--- FAIL: TestCounter (0.00s)
+    counter_test.go:10: tla: assertion failed: lost update: count is 1 after 2 increments (counter_test.go:23)
+        shortest schedule: 10 steps (38 states explored in 1.4ms)
+
+                    initial state
+                count = 0, waitgroup#1 = 0
+           1  main  waitgroup#1.Add(1) = 1      counter_test.go:15
+                waitgroup#1 = 1
+           2  main  waitgroup#1.Add(1) = 2      counter_test.go:15
+                waitgroup#1 = 2
+           3  g1    load count = 0              counter_test.go:16
+           4  g2    load count = 0              counter_test.go:16
+           5  g1    store count = 1             counter_test.go:17
+                count = 1
+           6  g1    waitgroup#1.Done() = 1
+                waitgroup#1 = 1
+           7  g2    store count = 1             counter_test.go:17
+           8  g2    waitgroup#1.Done() = 0
+                waitgroup#1 = 0
+           9  main  waitgroup#1.Wait() returns  counter_test.go:21
+          10  main  load count = 1              counter_test.go:22
+
+        replay this schedule:  GOTLA_REPLAY=v1:0.0.0.1.0.0.0.0.0.0 go test -run '^TestCounter$'
+        or pin it in a test:   tla.Replay(t, &quot;v1:0.0.0.1.0.0.0.0.0.0&quot;, model)
+</code></pre>
+<p>Steps 3 and 4 are the bug: both goroutines read 0 before either writes. Each then stores 1, and one increment is gone.</p>
+<h2 id="fix-it">Fix it</h2>
+<p>Put a mutex around the read and the write:</p>
+<pre class="chroma"><code><span class="line"><span class="cl"><span class="kd">var</span> <span class="nx">mu</span> <span class="nx">tla</span><span class="p">.</span><span class="nx">Mutex</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl"><span class="nx">wg</span><span class="p">.</span><span class="nf">Go</span><span class="p">(</span><span class="kd">func</span><span class="p">()</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">	<span class="nx">mu</span><span class="p">.</span><span class="nf">Lock</span><span class="p">()</span>
+</span></span><span class="line"><span class="cl">	<span class="nx">v</span> <span class="o">:=</span> <span class="nx">count</span><span class="p">.</span><span class="nf">Load</span><span class="p">()</span>
+</span></span><span class="line"><span class="cl">	<span class="nx">count</span><span class="p">.</span><span class="nf">Store</span><span class="p">(</span><span class="nx">v</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl">	<span class="nx">mu</span><span class="p">.</span><span class="nf">Unlock</span><span class="p">()</span>
+</span></span><span class="line"><span class="cl"><span class="p">})</span>
+</span></span></code></pre><p>The test passes. This time a pass means something specific: the checker visited all 42 reachable states of the model and none of them broke the assertion or deadlocked.</p>
+<h2 id="checking-and-running">Checking and running</h2>
+<p>There are two ways to run a model.</p>
+<p><code>tla.Check(t, model)</code> is for tests that should pass. It fails <code>t</code> with the trace if a property breaks, if the search couldn't finish within its bounds, or if the model itself is malformed.</p>
+<p><code>tla.Run(model)</code> returns a <code>*tla.Result</code> and leaves the judgement to you. Use it when a violation is what you expect, for example to keep a known-bad variant around as documentation:</p>
+<pre class="chroma"><code><span class="line"><span class="cl"><span class="kd">func</span> <span class="nf">TestNaiveTableDeadlocks</span><span class="p">(</span><span class="nx">t</span> <span class="o">*</span><span class="nx">testing</span><span class="p">.</span><span class="nx">T</span><span class="p">)</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">	<span class="nx">res</span> <span class="o">:=</span> <span class="nx">tla</span><span class="p">.</span><span class="nf">Run</span><span class="p">(</span><span class="nx">philosophers</span><span class="p">.</span><span class="nf">Table</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="kc">false</span><span class="p">))</span>
+</span></span><span class="line"><span class="cl">	<span class="k">if</span> <span class="nx">res</span><span class="p">.</span><span class="nx">Violation</span> <span class="o">==</span> <span class="kc">nil</span> <span class="o">||</span> <span class="nx">res</span><span class="p">.</span><span class="nx">Violation</span><span class="p">.</span><span class="nx">Kind</span> <span class="o">!=</span> <span class="nx">tla</span><span class="p">.</span><span class="nx">Deadlock</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">		<span class="nx">t</span><span class="p">.</span><span class="nf">Fatalf</span><span class="p">(</span><span class="s">&#34;expected a deadlock, got %+v&#34;</span><span class="p">,</span> <span class="nx">res</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl">	<span class="p">}</span>
+</span></span><span class="line"><span class="cl"><span class="p">}</span>
+</span></span></code></pre><h2 id="keep-models-small">Keep models small</h2>
+<p>The number of interleavings grows very quickly with the number of goroutines and steps. The useful trick, the same one TLA+ users rely on, is that most design bugs show up in tiny configurations: two or three goroutines, a queue of capacity one, a couple of messages. Start there. If the small model passes, grow it one notch and see whether it still does.</p>
+<p>Next: <a href="../writing-models/">the primitives you can use in a model</a>.</p>
+
+    <nav class="pager">
+      <span></span>
+      <a class="next" href="../writing-models/"><small>Next</small>Writing models</a>
+    </nav>
+  </main>
+</div>
+
+<footer class="foot">
+  <span>MIT licensed. <a href="https://github.com/cB-Sigma/gotlaplus">Source on GitHub</a>.</span>
+  <span><a href="../llms.txt">Docs as plain text</a></span>
+</footer>
+<script>
+
+if (window.matchMedia("(max-width: 860px)").matches) {
+  var d = document.querySelector(".side details");
+  if (d) d.removeAttribute("open");
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What a pass means · gotlaplus</title>
+<meta name="description" content="Exactly what is established when a check passes, and the limits you should know about.">
+<link rel="stylesheet" href="../style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c2410c'/%3E%3Cpath d='M9 22V10h14M16 10v12' stroke='%23fff' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../"><span class="mark">⊤</span>gotlaplus</a>
+  <nav>
+    <a href="../getting-started/">Docs</a>
+    <a href="../examples/">Examples</a>
+    <a href="https://pkg.go.dev/github.com/cB-Sigma/gotlaplus/tla">API</a>
+    <a href="https://github.com/cB-Sigma/gotlaplus">GitHub</a>
+  </nav>
+</header>
+
+<div class="shell">
+  <aside class="side">
+    <details open>
+      <summary>Contents</summary>
+      
+      <p class="sec">Guide</p>
+      <ul>
+        <li><a href="../getting-started/">Getting started</a></li>
+        <li><a href="../writing-models/">Writing models</a></li>
+        <li><a href="../properties/">Properties</a></li>
+        <li><a href="../traces/">Traces and replay</a></li>
+        <li><a href="../examples/">Examples</a></li>
+        <li><a href="../agents/">With a coding agent</a></li>
+        
+      </ul>
+      
+      <p class="sec">Reference</p>
+      <ul>
+        <li><a href="../tlc/">TLC backend</a></li>
+        <li><a href="../options/">Options and results</a></li>
+        <li><a href="../errors/">Errors</a></li>
+        <li><a href="../limits/" aria-current="page">What a pass means</a></li>
+        
+      </ul>
+      
+      <p class="sec">Internals</p>
+      <ul>
+        <li><a href="../how-it-works/">How it works</a></li>
+        
+      </ul>
+      
+    </details>
+  </aside>
+  <main class="doc">
+    <h1>What a pass means</h1>
+    <p class="lede">Exactly what is established when a check passes, and the limits you should know about.</p>
+    <h2 id="the-claim">The claim</h2>
+<p>When <code>tla.Check</code> passes, this has been established:</p>
+<blockquote>
+<p>For the model you wrote, in every state reachable under any interleaving of its goroutines and any outcome of its <code>tla.Choose</code> calls, no invariant is false, no assertion fails, nothing panics, and (unless you turned it off) there is no deadlock.</p>
+</blockquote>
+<p>That is an exhaustive statement, not a statistical one. It is also a statement about the model and nothing else.</p>
+<h2 id="what-it-doesnt-say">What it doesn't say</h2>
+<p><strong>It says nothing about code the model doesn't contain.</strong> The model is a simplified picture of your system. If the real code has a path the model leaves out, the checker never saw it. Keeping the model honest is your side of the bargain.</p>
+<p><strong>It only holds for the size you checked.</strong> A pass with 2 participants is not a proof for 5. In practice most concurrency bugs show up at small sizes, which is why this is useful at all, but it is an empirical observation and not a theorem.</p>
+<p><strong>It covers safety, not liveness.</strong> &quot;Nothing bad happens&quot; is checked. &quot;Something good eventually happens&quot; is not, except in the form of deadlock.</p>
+<p><strong>It assumes sequentially consistent memory.</strong> Each <code>tla</code> operation is atomic and immediately visible to every goroutine. That matches properly synchronised Go. It doesn't model what the Go memory model permits for racy code, so use the race detector for that.</p>
+<h2 id="practical-limits">Practical limits</h2>
+<p><strong>State spaces grow fast.</strong> The search re-runs the model from the start for each transition it explores, and it doesn't yet have partial-order reduction (the technique that skips interleavings which only differ in the order of independent steps). Models with three or four goroutines doing a handful of steps each finish in well under a second. Much beyond that, expect seconds to minutes. See <a href="../examples/#sizes-and-times">the measured examples</a>.</p>
+<p><strong>One check at a time per process.</strong> Checks in tests marked <code>t.Parallel</code> work, but run one after another.</p>
+<p><strong>Fingerprints are hashes.</strong> Visited states are remembered by a 128-bit fingerprint. Two different states colliding is possible in principle and would make the search skip one of them. At a million states the chance is around 10<sup>-27</sup>. TLC makes the same trade with 64 bits.</p>
+<p><strong>Not modelled yet:</strong></p>
+<ul>
+<li><code>context</code> cancellation, timers, <code>time.After</code>. Model a timeout with a <code>Default</code> case or a <code>tla.Choose</code>.</li>
+<li>nil channels (rejected with an error).</li>
+<li><code>sync/atomic</code> types (use <code>tla.Var</code>), <code>sync.Pool</code>, <code>sync.Map</code>.</li>
+<li>Spurious wakeups from <code>Cond.Wait</code>. Go's <code>sync.Cond</code> doesn't have them either.</li>
+</ul>
+<h2 id="how-much-to-trust-the-checker-itself">How much to trust the checker itself</h2>
+<p>A fair question for any verification tool. What there is:</p>
+<ul>
+<li>A test suite for each primitive, including the cases that must be rejected.</li>
+<li>The <a href="https://github.com/cB-Sigma/gotlaplus/tree/main/conformance">conformance suite</a>: 36 models checked by both the native engine and TLC, which must agree on the verdict, the shortest counterexample length and the number of distinct states.</li>
+<li>A mutation test that deliberately breaks the TLA+ semantics in five different ways and requires every one to show up as a disagreement, so the cross-check is known to be able to fail.</li>
+<li>Runtime checks that the model is deterministic and that goroutines aren't reading hidden state, on every search.</li>
+</ul>
+<p>What there isn't: a formal proof of the engine, or years of production use. It is a young project. If you find a model where it gives a wrong answer, that is the most valuable bug report there is.</p>
+
+    <nav class="pager">
+      <a class="prev" href="../errors/"><small>Previous</small>Errors</a>
+      <a class="next" href="../how-it-works/"><small>Next</small>How it works</a>
+    </nav>
+  </main>
+</div>
+
+<footer class="foot">
+  <span>MIT licensed. <a href="https://github.com/cB-Sigma/gotlaplus">Source on GitHub</a>.</span>
+  <span><a href="../llms.txt">Docs as plain text</a></span>
+</footer>
+<script>
+
+if (window.matchMedia("(max-width: 860px)").matches) {
+  var d = document.querySelector(".side details");
+  if (d) d.removeAttribute("open");
+}
+</script>
+</body>
+</html>

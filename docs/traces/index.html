@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reading a trace and replaying it · gotlaplus</title>
+<meta name="description" content="How to read a counterexample, rerun it deterministically, and keep it as a regression test.">
+<link rel="stylesheet" href="../style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c2410c'/%3E%3Cpath d='M9 22V10h14M16 10v12' stroke='%23fff' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../"><span class="mark">⊤</span>gotlaplus</a>
+  <nav>
+    <a href="../getting-started/">Docs</a>
+    <a href="../examples/">Examples</a>
+    <a href="https://pkg.go.dev/github.com/cB-Sigma/gotlaplus/tla">API</a>
+    <a href="https://github.com/cB-Sigma/gotlaplus">GitHub</a>
+  </nav>
+</header>
+
+<div class="shell">
+  <aside class="side">
+    <details open>
+      <summary>Contents</summary>
+      
+      <p class="sec">Guide</p>
+      <ul>
+        <li><a href="../getting-started/">Getting started</a></li>
+        <li><a href="../writing-models/">Writing models</a></li>
+        <li><a href="../properties/">Properties</a></li>
+        <li><a href="../traces/" aria-current="page">Traces and replay</a></li>
+        <li><a href="../examples/">Examples</a></li>
+        <li><a href="../agents/">With a coding agent</a></li>
+        
+      </ul>
+      
+      <p class="sec">Reference</p>
+      <ul>
+        <li><a href="../tlc/">TLC backend</a></li>
+        <li><a href="../options/">Options and results</a></li>
+        <li><a href="../errors/">Errors</a></li>
+        <li><a href="../limits/">What a pass means</a></li>
+        
+      </ul>
+      
+      <p class="sec">Internals</p>
+      <ul>
+        <li><a href="../how-it-works/">How it works</a></li>
+        
+      </ul>
+      
+    </details>
+  </aside>
+  <main class="doc">
+    <h1>Reading a trace and replaying it</h1>
+    <p class="lede">How to read a counterexample, rerun it deterministically, and keep it as a regression test.</p>
+    <h2 id="anatomy-of-a-trace">Anatomy of a trace</h2>
+<pre><code>tla: invariant &quot;atomicity: no commit alongside an abort&quot; violated
+shortest schedule: 16 steps (462 states explored in 38.1ms)
+
+                    initial state
+        p0 = working, vote0 = [], decision0 = [], p1 = working, vote1 = [], ...
+   ...
+   9  participant1  send vote1 &lt;- true           twophase.go:70
+        vote1 = [true]
+  10  participant1  select: default              twophase.go:74
+  11  participant1  store p1 = aborted           twophase.go:85
+        p1 = aborted
+  12  coordinator   receive vote0 -&gt; true        twophase.go:102
+        vote0 = []
+  13  coordinator   receive vote1 -&gt; true        twophase.go:102
+        vote1 = []
+  14  coordinator   send decision0 &lt;- commit     twophase.go:111
+        decision0 = [commit]
+  15  participant0  receive decision0 -&gt; commit  twophase.go:74
+        decision0 = []
+  16  participant0  store p0 = committed         twophase.go:77
+        p0 = committed
+</code></pre>
+<p>The first line is what went wrong. The second tells you the schedule is the shortest one that gets there, and how much of the state space was searched to find it.</p>
+<p>Each numbered row is one step:</p>
+<ul>
+<li>the <strong>goroutine</strong> that moved,</li>
+<li>the <strong>operation</strong> and its result (<code>load count = 0</code>, <code>receive vote0 -&gt; true</code>),</li>
+<li>the <strong>file and line</strong> in your model.</li>
+</ul>
+<p>The indented line under a step lists the objects whose state changed. Steps that only read, like a <code>Load</code>, have none.</p>
+<p>Reading this one: participant 1 votes yes (step 9), then at step 10 its <code>select</code> takes the default branch because no decision has arrived yet, and it aborts on its own. The coordinator never learns about that. It sees two yes votes and tells participant 0 to commit. One aborted, one committed.</p>
+<p>Because the search is breadth-first, there are no irrelevant detours in a trace. Every step is there because the failure needs it, or because it is the setup every schedule shares.</p>
+<h2 id="replaying">Replaying</h2>
+<p>A trace ends with two lines:</p>
+<pre><code>replay this schedule:  GOTLA_REPLAY=v1:0.0.0.1.0.0.0.0.0.0 go test -run '^TestCounter$'
+or pin it in a test:   tla.Replay(t, &quot;v1:0.0.0.1.0.0.0.0.0.0&quot;, model)
+</code></pre>
+<p>The token encodes the schedule: at each step, which of the possible moves was taken. With <code>GOTLA_REPLAY</code> set, <code>tla.Check</code> skips the search and runs only that schedule. It is the same Go code on the same goroutines, so you can add print statements, or set a breakpoint in the model and step through the failing interleaving in a debugger.</p>
+<h2 id="regression-tests">Regression tests</h2>
+<p>Once you've fixed a bug, you can pin its schedule:</p>
+<pre class="chroma"><code><span class="line"><span class="cl"><span class="kd">func</span> <span class="nf">TestLostUpdateStaysFixed</span><span class="p">(</span><span class="nx">t</span> <span class="o">*</span><span class="nx">testing</span><span class="p">.</span><span class="nx">T</span><span class="p">)</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">	<span class="nx">tla</span><span class="p">.</span><span class="nf">Replay</span><span class="p">(</span><span class="nx">t</span><span class="p">,</span> <span class="s">&#34;v1:0.0.0.1.0.0.0.0.0.0&#34;</span><span class="p">,</span> <span class="nx">model</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl"><span class="p">}</span>
+</span></span></code></pre><p><code>tla.Replay</code> fails if that schedule still breaks a property. Keep the full <code>tla.Check</code> as well; the pinned test only covers one path.</p>
+<p>A token is tied to the shape of the model. If you change the model so that the schedule no longer fits (a step picks a move that doesn't exist), replay stops and says the model has changed since the token was recorded, instead of running some other schedule.</p>
+<h2 id="using-the-result-in-code">Using the result in code</h2>
+<p><code>tla.Run</code> returns the same information as data:</p>
+<pre class="chroma"><code><span class="line"><span class="cl"><span class="nx">res</span> <span class="o">:=</span> <span class="nx">tla</span><span class="p">.</span><span class="nf">Run</span><span class="p">(</span><span class="nx">model</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl"><span class="k">if</span> <span class="nx">v</span> <span class="o">:=</span> <span class="nx">res</span><span class="p">.</span><span class="nx">Violation</span><span class="p">;</span> <span class="nx">v</span> <span class="o">!=</span> <span class="kc">nil</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">	<span class="nx">fmt</span><span class="p">.</span><span class="nf">Println</span><span class="p">(</span><span class="nx">v</span><span class="p">.</span><span class="nx">Kind</span><span class="p">)</span>      <span class="c1">// tla.Deadlock, tla.InvariantViolated, ...
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span>	<span class="nx">fmt</span><span class="p">.</span><span class="nf">Println</span><span class="p">(</span><span class="nx">v</span><span class="p">.</span><span class="nx">Replay</span><span class="p">)</span>    <span class="c1">// the token
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span>	<span class="k">for</span> <span class="nx">_</span><span class="p">,</span> <span class="nx">step</span> <span class="o">:=</span> <span class="k">range</span> <span class="nx">v</span><span class="p">.</span><span class="nx">Trace</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">		<span class="nx">fmt</span><span class="p">.</span><span class="nf">Println</span><span class="p">(</span><span class="nx">step</span><span class="p">.</span><span class="nx">Index</span><span class="p">,</span> <span class="nx">step</span><span class="p">.</span><span class="nx">Goroutine</span><span class="p">,</span> <span class="nx">step</span><span class="p">.</span><span class="nx">Op</span><span class="p">,</span> <span class="nx">step</span><span class="p">.</span><span class="nx">Location</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl">	<span class="p">}</span>
+</span></span><span class="line"><span class="cl">	<span class="nx">fmt</span><span class="p">.</span><span class="nf">Print</span><span class="p">(</span><span class="nx">v</span><span class="p">.</span><span class="nf">Format</span><span class="p">(</span><span class="nx">res</span><span class="p">))</span> <span class="c1">// the text shown above
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span><span class="p">}</span>
+</span></span></code></pre>
+    <nav class="pager">
+      <a class="prev" href="../properties/"><small>Previous</small>Properties</a>
+      <a class="next" href="../examples/"><small>Next</small>Examples</a>
+    </nav>
+  </main>
+</div>
+
+<footer class="foot">
+  <span>MIT licensed. <a href="https://github.com/cB-Sigma/gotlaplus">Source on GitHub</a>.</span>
+  <span><a href="../llms.txt">Docs as plain text</a></span>
+</footer>
+<script>
+
+if (window.matchMedia("(max-width: 860px)").matches) {
+  var d = document.querySelector(".side details");
+  if (d) d.removeAttribute("open");
+}
+</script>
+</body>
+</html>

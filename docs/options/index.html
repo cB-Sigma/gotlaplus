@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Options and results · gotlaplus</title>
+<meta name="description" content="Every option, every environment variable, and the fields of a result.">
+<link rel="stylesheet" href="../style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c2410c'/%3E%3Cpath d='M9 22V10h14M16 10v12' stroke='%23fff' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../"><span class="mark">⊤</span>gotlaplus</a>
+  <nav>
+    <a href="../getting-started/">Docs</a>
+    <a href="../examples/">Examples</a>
+    <a href="https://pkg.go.dev/github.com/cB-Sigma/gotlaplus/tla">API</a>
+    <a href="https://github.com/cB-Sigma/gotlaplus">GitHub</a>
+  </nav>
+</header>
+
+<div class="shell">
+  <aside class="side">
+    <details open>
+      <summary>Contents</summary>
+      
+      <p class="sec">Guide</p>
+      <ul>
+        <li><a href="../getting-started/">Getting started</a></li>
+        <li><a href="../writing-models/">Writing models</a></li>
+        <li><a href="../properties/">Properties</a></li>
+        <li><a href="../traces/">Traces and replay</a></li>
+        <li><a href="../examples/">Examples</a></li>
+        <li><a href="../agents/">With a coding agent</a></li>
+        
+      </ul>
+      
+      <p class="sec">Reference</p>
+      <ul>
+        <li><a href="../tlc/">TLC backend</a></li>
+        <li><a href="../options/" aria-current="page">Options and results</a></li>
+        <li><a href="../errors/">Errors</a></li>
+        <li><a href="../limits/">What a pass means</a></li>
+        
+      </ul>
+      
+      <p class="sec">Internals</p>
+      <ul>
+        <li><a href="../how-it-works/">How it works</a></li>
+        
+      </ul>
+      
+    </details>
+  </aside>
+  <main class="doc">
+    <h1>Options and results</h1>
+    <p class="lede">Every option, every environment variable, and the fields of a result.</p>
+    <p>The full API with doc comments is on <a href="https://pkg.go.dev/github.com/cB-Sigma/gotlaplus/tla">pkg.go.dev</a>. This page is the short version.</p>
+<h2 id="entry-points">Entry points</h2>
+<table>
+<thead>
+<tr>
+<th>Function</th>
+<th>Use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tla.Check(t, model, opts...)</code></td>
+<td>run the search and fail <code>t</code> on a violation, an incomplete search, or a malformed model</td>
+</tr>
+<tr>
+<td><code>tla.Run(model, opts...)</code></td>
+<td>run the search and return the <code>*Result</code></td>
+</tr>
+<tr>
+<td><code>tla.Replay(t, token, model, opts...)</code></td>
+<td>run one schedule; fail <code>t</code> if it breaks a property</td>
+</tr>
+<tr>
+<td><code>tla.RunReplay(token, model, opts...)</code></td>
+<td>the same, returning the <code>*Result</code></td>
+</tr>
+<tr>
+<td><code>tla.Export(model, opts...)</code></td>
+<td>return the model as a TLA+ module and config</td>
+</tr>
+</tbody>
+</table>
+<p><code>Check</code> and <code>Replay</code> take a <code>tla.TB</code>, which <code>*testing.T</code> and <code>*testing.B</code> satisfy.</p>
+<h2 id="options">Options</h2>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tla.MaxStates(n)</code></td>
+<td>1,000,000</td>
+<td>stop after <code>n</code> distinct states</td>
+</tr>
+<tr>
+<td><code>tla.MaxDepth(n)</code></td>
+<td>10,000</td>
+<td>don't follow schedules longer than <code>n</code> steps</td>
+</tr>
+<tr>
+<td><code>tla.IgnoreDeadlock()</code></td>
+<td>off</td>
+<td>don't report deadlock</td>
+</tr>
+<tr>
+<td><code>tla.Watchdog(d)</code></td>
+<td>10s</td>
+<td>how long a goroutine may run without reaching a <code>tla</code> operation before the checker gives up on it</td>
+</tr>
+</tbody>
+</table>
+<p>Hitting <code>MaxStates</code> or <code>MaxDepth</code> is never silent. The result is marked incomplete, and <code>tla.Check</code> fails the test:</p>
+<pre><code>tla: search incomplete: reached the bound of 50 states after 50 states (depth 49).
+Nothing was found, but not every state was explored; shrink the model or raise the bound.
+</code></pre>
+<p>The TLC options are listed on the <a href="../tlc/#options">TLC page</a>.</p>
+<h2 id="environment-variables">Environment variables</h2>
+<table>
+<thead>
+<tr>
+<th>Variable</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GOTLA_REPLAY=&lt;token&gt;</code></td>
+<td><code>tla.Check</code> runs only this schedule</td>
+</tr>
+<tr>
+<td><code>GOTLA_BACKEND=native|tlc|both</code></td>
+<td>engine for checks that don't choose one</td>
+</tr>
+<tr>
+<td><code>GOTLA_TLA2TOOLS=&lt;path&gt;</code></td>
+<td>where <code>tla2tools.jar</code> is</td>
+</tr>
+<tr>
+<td><code>GOTLA_TLC_DOWNLOAD=1</code></td>
+<td>allow downloading <code>tla2tools.jar</code> into the cache directory</td>
+</tr>
+<tr>
+<td><code>GOTLA_JAVA=&lt;path&gt;</code></td>
+<td>Java binary to use</td>
+</tr>
+<tr>
+<td><code>GOTLA_TLA_DIR=&lt;dir&gt;</code></td>
+<td>keep generated TLA+ files here</td>
+</tr>
+</tbody>
+</table>
+<h2 id="result">Result</h2>
+<pre class="chroma"><code><span class="line"><span class="cl"><span class="kd">type</span> <span class="nx">Result</span> <span class="kd">struct</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">	<span class="nx">States</span>      <span class="kt">int</span>           <span class="c1">// distinct states visited
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span>	<span class="nx">Transitions</span> <span class="kt">int</span>           <span class="c1">// model executions it took
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span>	<span class="nx">Depth</span>       <span class="kt">int</span>           <span class="c1">// longest schedule explored
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span>	<span class="nx">Complete</span>    <span class="kt">bool</span>          <span class="c1">// every reachable state was visited
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span>	<span class="nx">Truncated</span>   <span class="kt">string</span>        <span class="c1">// which bound stopped the search, if one did
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span>	<span class="nx">Violation</span>   <span class="o">*</span><span class="nx">Violation</span>    <span class="c1">// nil if no property broke
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span>	<span class="nx">Err</span>         <span class="kt">error</span>         <span class="c1">// the model itself is malformed; no verdict
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span>	<span class="nx">Elapsed</span>     <span class="nx">time</span><span class="p">.</span><span class="nx">Duration</span>
+</span></span><span class="line"><span class="cl">	<span class="nx">Backend</span>     <span class="kt">string</span>        <span class="c1">// &#34;native&#34;, &#34;tlc&#34; or &#34;native+tlc&#34;
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span>	<span class="nx">TLC</span>         <span class="o">*</span><span class="nx">TLCRun</span>       <span class="c1">// TLC&#39;s counts and output, when it ran
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span><span class="p">}</span>
+</span></span></code></pre><p><code>res.OK()</code> is true only when the search was complete, nothing was violated and there was no error.</p>
+<p>The three failure modes are deliberately separate. <code>Violation</code> means the model is fine and a property doesn't hold. <code>Err</code> means the checker can't give a verdict on this model at all; see <a href="../errors/">When the checker says no</a>. <code>!Complete</code> with neither means the search ran out of budget.</p>
+<h2 id="violation">Violation</h2>
+<pre class="chroma"><code><span class="line"><span class="cl"><span class="kd">type</span> <span class="nx">Violation</span> <span class="kd">struct</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">	<span class="nx">Kind</span>     <span class="nx">ViolationKind</span> <span class="c1">// InvariantViolated, AssertionFailed, Deadlock, Panic
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span>	<span class="nx">Name</span>     <span class="kt">string</span>        <span class="c1">// the invariant&#39;s name
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span>	<span class="nx">Message</span>  <span class="kt">string</span>        <span class="c1">// the assertion or panic message
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span>	<span class="nx">Location</span> <span class="kt">string</span>        <span class="c1">// where the assertion was
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span>	<span class="nx">Stack</span>    <span class="kt">string</span>        <span class="c1">// the panicking goroutine&#39;s stack
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span>	<span class="nx">Blocked</span>  <span class="p">[]</span><span class="kt">string</span>      <span class="c1">// for a deadlock: what each goroutine was waiting for
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span>	<span class="nx">Trace</span>    <span class="p">[]</span><span class="nx">Step</span>
+</span></span><span class="line"><span class="cl">	<span class="nx">Replay</span>   <span class="kt">string</span>        <span class="c1">// the replay token
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span><span class="p">}</span>
+</span></span></code></pre><p><code>v.Headline()</code> is the one-line summary and <code>v.Format(res)</code> the full text with the trace.</p>
+
+    <nav class="pager">
+      <a class="prev" href="../tlc/"><small>Previous</small>TLC backend</a>
+      <a class="next" href="../errors/"><small>Next</small>Errors</a>
+    </nav>
+  </main>
+</div>
+
+<footer class="foot">
+  <span>MIT licensed. <a href="https://github.com/cB-Sigma/gotlaplus">Source on GitHub</a>.</span>
+  <span><a href="../llms.txt">Docs as plain text</a></span>
+</footer>
+<script>
+
+if (window.matchMedia("(max-width: 860px)").matches) {
+  var d = document.querySelector(".side details");
+  if (d) d.removeAttribute("open");
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Examples · gotlaplus</title>
+<meta name="description" content="Four small models, each with a broken variant and a fixed one. All of them live in the repository and run with go test ./examples/...">
+<link rel="stylesheet" href="../style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c2410c'/%3E%3Cpath d='M9 22V10h14M16 10v12' stroke='%23fff' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../"><span class="mark">⊤</span>gotlaplus</a>
+  <nav>
+    <a href="../getting-started/">Docs</a>
+    <a href="../examples/">Examples</a>
+    <a href="https://pkg.go.dev/github.com/cB-Sigma/gotlaplus/tla">API</a>
+    <a href="https://github.com/cB-Sigma/gotlaplus">GitHub</a>
+  </nav>
+</header>
+
+<div class="shell">
+  <aside class="side">
+    <details open>
+      <summary>Contents</summary>
+      
+      <p class="sec">Guide</p>
+      <ul>
+        <li><a href="../getting-started/">Getting started</a></li>
+        <li><a href="../writing-models/">Writing models</a></li>
+        <li><a href="../properties/">Properties</a></li>
+        <li><a href="../traces/">Traces and replay</a></li>
+        <li><a href="../examples/" aria-current="page">Examples</a></li>
+        <li><a href="../agents/">With a coding agent</a></li>
+        
+      </ul>
+      
+      <p class="sec">Reference</p>
+      <ul>
+        <li><a href="../tlc/">TLC backend</a></li>
+        <li><a href="../options/">Options and results</a></li>
+        <li><a href="../errors/">Errors</a></li>
+        <li><a href="../limits/">What a pass means</a></li>
+        
+      </ul>
+      
+      <p class="sec">Internals</p>
+      <ul>
+        <li><a href="../how-it-works/">How it works</a></li>
+        
+      </ul>
+      
+    </details>
+  </aside>
+  <main class="doc">
+    <h1>Examples</h1>
+    <p class="lede">Four small models, each with a broken variant and a fixed one. All of them live in the repository and run with go test ./examples/...</p>
+    <p>Each example is a package under <a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples"><code>examples/</code></a>. The tests assert that the broken variant fails in the expected way and that the fixed one passes, so the examples can't quietly rot.</p>
+<h2 id="lost-update">Lost update</h2>
+<p><a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/lostupdate"><code>examples/lostupdate</code></a></p>
+<p>Two goroutines do <code>v := count.Load(); count.Store(v + 1)</code>. The checker finds the schedule where both read before either writes. Holding a mutex across the two operations, or using <code>count.Update</code>, makes it pass.</p>
+<p>This is the model from <a href="../getting-started/">Getting started</a>. It is also a reasonable template: a few <code>tla</code> objects, a few goroutines, one assertion at the end.</p>
+<h2 id="bounded-queue">Bounded queue</h2>
+<p><a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/boundedqueue"><code>examples/boundedqueue</code></a></p>
+<p>A blocking queue built from a mutex and one condition variable that both producers and consumers wait on:</p>
+<pre class="chroma"><code><span class="line"><span class="cl"><span class="kd">func</span> <span class="p">(</span><span class="nx">q</span> <span class="o">*</span><span class="nx">queue</span><span class="p">)</span> <span class="nf">Get</span><span class="p">()</span> <span class="kt">int</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">	<span class="nx">q</span><span class="p">.</span><span class="nx">mu</span><span class="p">.</span><span class="nf">Lock</span><span class="p">()</span>
+</span></span><span class="line"><span class="cl">	<span class="k">for</span> <span class="nb">len</span><span class="p">(</span><span class="nx">q</span><span class="p">.</span><span class="nx">items</span><span class="p">.</span><span class="nf">Load</span><span class="p">())</span> <span class="o">==</span> <span class="mi">0</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">		<span class="nx">q</span><span class="p">.</span><span class="nx">cond</span><span class="p">.</span><span class="nf">Wait</span><span class="p">()</span>
+</span></span><span class="line"><span class="cl">	<span class="p">}</span>
+</span></span><span class="line"><span class="cl">	<span class="nx">items</span> <span class="o">:=</span> <span class="nx">q</span><span class="p">.</span><span class="nx">items</span><span class="p">.</span><span class="nf">Load</span><span class="p">()</span>
+</span></span><span class="line"><span class="cl">	<span class="nx">q</span><span class="p">.</span><span class="nx">items</span><span class="p">.</span><span class="nf">Store</span><span class="p">(</span><span class="nx">items</span><span class="p">[</span><span class="mi">1</span><span class="p">:])</span>
+</span></span><span class="line"><span class="cl">	<span class="nx">q</span><span class="p">.</span><span class="nx">cond</span><span class="p">.</span><span class="nf">Signal</span><span class="p">()</span> <span class="c1">// meant for a producer
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span>	<span class="nx">q</span><span class="p">.</span><span class="nx">mu</span><span class="p">.</span><span class="nf">Unlock</span><span class="p">()</span>
+</span></span><span class="line"><span class="cl">	<span class="k">return</span> <span class="nx">items</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+</span></span><span class="line"><span class="cl"><span class="p">}</span>
+</span></span></code></pre><p>The code looks right and usually works. The problem is that <code>Signal</code> wakes one waiter and doesn't care which. A consumer's signal, meant for a waiting producer, can wake another consumer instead. That consumer finds the queue still empty and goes back to sleep, and the wakeup is lost.</p>
+<p>With one producer, two consumers and capacity 1, the checker finds the schedule where everyone ends up asleep:</p>
+<pre><code>tla: deadlock: no goroutine can make progress
+shortest schedule: 34 steps (1257 states explored)
+  main is blocked at boundedqueue.go:85: wait for waitgroup#1
+  g1 is blocked at boundedqueue.go:38: be woken on changed
+  g3 is blocked at boundedqueue.go:48: be woken on changed
+</code></pre>
+<p>Thirty-four steps is not something you find by staring at the code, and a stress test may run for a long time before it happens to hit it. Switching to <code>Broadcast</code> passes: 1,871 states, none stuck.</p>
+<h2 id="dining-philosophers">Dining philosophers</h2>
+<p><a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/philosophers"><code>examples/philosophers</code></a></p>
+<p>Each philosopher locks the fork on the left, then the one on the right. Six steps in, each of the three holds one fork and waits for the next:</p>
+<pre><code>  4  phil0  lock fork0              philosophers.go:31
+       fork0 = locked by phil0
+  5  phil1  lock fork1              philosophers.go:31
+       fork1 = locked by phil1
+  6  phil2  lock fork2              philosophers.go:31
+       fork2 = locked by phil2
+</code></pre>
+<p>The fix is the standard one: always take the lower-numbered fork first, so the cycle can't form. With that, all 391 states pass.</p>
+<h2 id="two-phase-commit">Two-phase commit</h2>
+<p><a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/twophase"><code>examples/twophase</code></a></p>
+<p>A coordinator collects votes from participants over channels. If everyone votes yes, it tells them all to commit; otherwise to abort. <code>tla.Choose(true, false)</code> makes each participant's vote a free choice, so every combination of votes is covered.</p>
+<p>The property is atomicity, as an <a href="../properties/#invariants">invariant</a>: no participant has committed while another has aborted.</p>
+<p>The broken variant has an impatient participant. After voting yes it checks for the decision with a <code>select</code> that has a default case, and if nothing has arrived it aborts on its own. The <a href="../traces/#anatomy-of-a-trace">trace</a> shows the result: the coordinator has two yes votes and commits the other participant.</p>
+<p>The lesson is the one two-phase commit is known for. After voting yes, a participant has given up the right to decide alone. It has to wait.</p>
+<h2 id="sizes-and-times">Sizes and times</h2>
+<p>Measured once each on one machine (Intel Xeon 2.1 GHz, Go 1.24). These are here to give a feel for scale, not as a benchmark.</p>
+<table>
+<thead>
+<tr>
+<th>Model</th>
+<th>Result</th>
+<th>Distinct states</th>
+<th>Time</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>lost update, 2 goroutines</td>
+<td>assertion fails</td>
+<td>38</td>
+<td>4 ms</td>
+</tr>
+<tr>
+<td>two-phase commit, 2 participants</td>
+<td>passes</td>
+<td>264</td>
+<td>23 ms</td>
+</tr>
+<tr>
+<td>dining philosophers, 3, ordered forks</td>
+<td>passes</td>
+<td>391</td>
+<td>39 ms</td>
+</tr>
+<tr>
+<td>bounded queue, 1 producer, 2 consumers, <code>Signal</code></td>
+<td>deadlock</td>
+<td>1,257</td>
+<td>105 ms</td>
+</tr>
+<tr>
+<td>bounded queue, 1 producer, 2 consumers, <code>Broadcast</code></td>
+<td>passes</td>
+<td>1,871</td>
+<td>149 ms</td>
+</tr>
+</tbody>
+</table>
+
+    <nav class="pager">
+      <a class="prev" href="../traces/"><small>Previous</small>Traces and replay</a>
+      <a class="next" href="../agents/"><small>Next</small>With a coding agent</a>
+    </nav>
+  </main>
+</div>
+
+<footer class="foot">
+  <span>MIT licensed. <a href="https://github.com/cB-Sigma/gotlaplus">Source on GitHub</a>.</span>
+  <span><a href="../llms.txt">Docs as plain text</a></span>
+</footer>
+<script>
+
+if (window.matchMedia("(max-width: 860px)").matches) {
+  var d = document.querySelector(".side details");
+  if (d) d.removeAttribute("open");
+}
+</script>
+</body>
+</html>
