@@ -575,7 +575,7 @@ func TestGoStatementIsRejected(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 		x.Store(2)
 	}, tla.Watchdog(2*time.Second))
-	if res.Err == nil || !strings.Contains(res.Err.Error(), "tla.Go, not the go statement") {
+	if res.Err == nil || !strings.Contains(res.Err.Error(), "not the go statement") {
 		t.Errorf("want an error about the go statement, got %+v", res)
 	}
 }
@@ -707,4 +707,124 @@ func TestCondBroadcast(t *testing.T) {
 		mu.Unlock()
 		wg.Wait()
 	})
+}
+
+// A goroutine hands its result to main through a captured plain variable.
+// That is ordinary Go, but the checker cannot see the variable, so states
+// that differ only in it would be merged. It must be reported, not explored
+// wrongly.
+func TestPlainSharedVariableIsReported(t *testing.T) {
+	res := tla.Run(func() {
+		flag := tla.NewVar("flag", 0)
+		out := tla.NewVar("out", 0)
+		var wg tla.WaitGroup
+		seen := 0 // plain, written by the goroutine, read by main
+		wg.Go(func() { seen = flag.Load() })
+		flag.Store(1)
+		wg.Wait()
+		out.Store(seen)
+	})
+	if res.Err == nil || !strings.Contains(res.Err.Error(), "cannot see") {
+		t.Fatalf("expected a hidden-state error, got %+v", res)
+	}
+	if !strings.Contains(res.Err.Error(), "store out") {
+		t.Errorf("error does not name the diverging operation: %v", res.Err)
+	}
+}
+
+func TestMapOrderDependenceIsReported(t *testing.T) {
+	// Run a few times: map order is random, so one run can get lucky.
+	for i := 0; i < 20; i++ {
+		res := tla.Run(func() {
+			m := map[int]bool{1: true, 2: true, 3: true, 4: true, 5: true, 6: true, 7: true, 8: true}
+			a, b := tla.NewVar("a", 0), tla.NewVar("b", 0)
+			tla.Go(func() { a.Store(1) })
+			tla.Go(func() { a.Store(2) })
+			for k := range m {
+				b.Store(k)
+				break
+			}
+		})
+		if res.Err != nil {
+			if !strings.Contains(res.Err.Error(), "map iteration order") {
+				t.Fatalf("unexpected error: %v", res.Err)
+			}
+			return
+		}
+	}
+	t.Fatal("dependence on map order was never reported")
+}
+
+// Automatic names depend on creation order; behaviour must not.
+func TestUnnamedObjectsCreatedInScheduleOrder(t *testing.T) {
+	res := tla.Check(t, func() {
+		var wg tla.WaitGroup
+		for i := 0; i < 2; i++ {
+			wg.Go(func() {
+				var mu tla.Mutex
+				tla.Yield("before")
+				mu.Lock()
+				mu.Unlock()
+			})
+		}
+		wg.Wait()
+	})
+	if !res.Complete {
+		t.Fatalf("incomplete: %+v", res)
+	}
+}
+
+// The go statement may sit behind many steps, where only late executions of
+// the search reach it. It must be caught there too.
+func TestGoStatementDeepInTheModelIsRejected(t *testing.T) {
+	res := tla.Run(func() {
+		x := tla.NewVar("x", 0)
+		var wg tla.WaitGroup
+		wg.Go(func() { x.Update(func(v int) int { return v + 1 }) })
+		wg.Go(func() { x.Update(func(v int) int { return v + 1 }) })
+		for i := 0; i < 6; i++ {
+			tla.Yield("warm up")
+		}
+		wg.Wait()
+		go func() { x.Store(100) }()
+		time.Sleep(20 * time.Millisecond)
+		x.Store(2)
+	}, tla.Watchdog(2*time.Second))
+	if res.Err == nil || !strings.Contains(res.Err.Error(), "tla.Go (or WaitGroup.Go), not the go statement") {
+		t.Fatalf("want an error about the go statement, got %+v", res)
+	}
+	if !strings.Contains(res.Err.Error(), "engine_test.go") {
+		t.Errorf("error does not say where: %v", res.Err)
+	}
+	if res.Transitions < 20 {
+		t.Errorf("the go statement was meant to be reached late, but the search stopped after %d executions", res.Transitions)
+	}
+}
+
+// If the model then waits for that goroutine on a real channel, the scheduler
+// is stuck; the report must still name the go statement, and promptly.
+func TestGoStatementThatBlocksTheModelIsReportedQuickly(t *testing.T) {
+	if os.Getenv("GOTLA_TEST_CHILD") == "1" {
+		start := time.Now()
+		res := tla.Run(func() {
+			x := tla.NewVar("x", 0)
+			done := make(chan bool)
+			go func() { x.Store(1); done <- true }()
+			<-done
+		})
+		fmt.Println("ERR:", res.Err)
+		fmt.Println("QUICK:", time.Since(start) < 5*time.Second)
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestGoStatementThatBlocksTheModelIsReportedQuickly$")
+	cmd.Env = append(os.Environ(), "GOTLA_TEST_CHILD=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("child failed: %v\n%s", err, out)
+	}
+	for _, s := range []string{"ERR: Var.Store at engine_test.go", "not the go statement", "QUICK: true"} {
+		if !strings.Contains(string(out), s) {
+			t.Errorf("child output is missing %q:\n%s", s, out)
+		}
+	}
 }

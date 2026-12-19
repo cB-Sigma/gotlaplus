@@ -16,7 +16,7 @@ func GoNamed(name string, f func()) {
 		panic(modelErrorf("tla.Go: nil function"))
 	}
 	p := r.cur
-	if p == nil || (r.checkID && goid() != p.goid) {
+	if !r.mine(p) {
 		r.stray("tla.Go", r.here())
 	}
 	if r.aborting || p.exiting {

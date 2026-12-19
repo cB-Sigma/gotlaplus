@@ -127,6 +127,17 @@ type alt struct {
 	def bool // select's default case
 }
 
+// identify writes what the alt is, independent of display names: an object's
+// automatic name depends on the order objects happened to be created in.
+func (a *alt) identify(e *encoder) {
+	if a.obj != nil {
+		e.string(a.obj.id)
+		e.string(a.tk)
+	} else {
+		e.string(a.verb)
+	}
+}
+
 type op struct {
 	at   callers
 	alts []alt
@@ -155,10 +166,7 @@ type proc struct {
 func (p *proc) observe(a *alt, obs []byte) {
 	var e encoder
 	e.raw(p.hist[:])
-	if a.obj != nil {
-		e.string(a.obj.id)
-	}
-	e.string(a.verb)
+	a.identify(&e)
 	e.raw(obs)
 	p.hist = sum(e.buf)
 }
@@ -200,7 +208,7 @@ type run struct {
 	aborting bool
 	failure  *failure
 	foreign  atomic.Pointer[failure]
-	checkID  bool      // verify callers are goroutines this run controls
+	live     int       // model goroutines that exist right now
 	locate   bool      // capture call sites
 	record   bool      // build trace descriptions
 	rec      *recorder // when exporting to TLA+: what each goroutine does
@@ -284,10 +292,9 @@ func (r *run) spawn(name string, fn func()) *proc {
 type unwind struct{}
 
 func (p *proc) main(r *run) {
-	if r.checkID {
-		p.goid = goid()
-	}
+	p.goid = goid()
 	defer func() {
+		r.live--
 		v := recover()
 		if _, ok := v.(unwind); !ok && v != nil && !r.aborting && r.failure == nil {
 			if me, ok := v.(*modelError); ok {
@@ -321,11 +328,37 @@ func userStack(b []byte) string {
 	return strings.TrimRight(s, "\n")
 }
 
+// mine reports whether the calling goroutine is p, the model goroutine the
+// scheduler switched to. Asking the runtime who we are is slow, so it is only
+// done when the process holds a goroutine the check cannot account for: a go
+// statement in the model always leaves one while it runs.
+func (r *run) mine(p *proc) bool {
+	if p == nil {
+		return false
+	}
+	if runtime.NumGoroutine() == r.cfg.baseline+r.live {
+		return true
+	}
+	return goid() == p.goid
+}
+
 // stray reports an operation attempted by a goroutine the run does not
 // control, then parks that goroutine for good.
 func (r *run) stray(what string, at callers) {
-	r.foreign.CompareAndSwap(nil, &failure{kind: modelFault, at: at,
-		msg: what + " was called from a goroutine the checker does not control. Start model goroutines with tla.Go, not the go statement."})
+	if !r.locate {
+		runtime.Callers(3, at[:])
+	}
+	where := ""
+	if loc := at.location(); loc != "" {
+		where = " at " + loc
+	}
+	f := &failure{kind: modelFault, at: at,
+		msg: what + where + " was called from a goroutine the checker does not control. Start model goroutines with tla.Go (or WaitGroup.Go), not the go statement"}
+	r.foreign.CompareAndSwap(nil, f)
+	select {
+	case r.cfg.strayed <- f:
+	default:
+	}
 	select {}
 }
 
@@ -340,7 +373,7 @@ func (r *run) do(what string, o *op) (chosen int, ok bool) {
 		select {} // the watchdog gave up on this search
 	}
 	p := r.cur
-	if p == nil || (r.checkID && goid() != p.goid) {
+	if !r.mine(p) {
 		r.stray(what, o.at)
 	}
 	if p.exiting {
@@ -396,6 +429,7 @@ func (r *run) resume(p *proc) {
 	r.cfg.progress.Add(1)
 	if !p.started {
 		p.started = true
+		r.live++
 		p.next, p.stop = iter.Pull(func(yield func(struct{}) bool) {
 			p.park = yield
 			p.main(r)
@@ -692,7 +726,10 @@ type pick struct {
 }
 
 func (c *config) exec(model func(), prefix []pick, parent *digest, record bool) (out outcome) {
-	r := &run{cfg: c, checkID: c.execs < 16, locate: record || c.execs < 16 || c.rec != nil, record: record, rec: c.rec}
+	if c.execs == 0 {
+		c.baseline = runtime.NumGoroutine()
+	}
+	r := &run{cfg: c, locate: record || c.execs < 16 || c.rec != nil, record: record, rec: c.rec}
 	c.execs++
 	active.Store(r)
 	defer func() {
@@ -765,8 +802,64 @@ func (c *config) exec(model func(), prefix []pick, parent *digest, record bool) 
 			out.blocked = r.blocked()
 		}
 		out.fp = r.fingerprint()
+		r.checkBehaviour()
 	}
 	return out
+}
+
+// behaviourKey identifies a goroutine at a point in its life: everything it
+// has observed through tla operations so far.
+type behaviourKey struct {
+	id   string
+	hist digest
+}
+
+// checkBehaviour enforces the rule the whole search rests on: what a goroutine
+// does next is a function of what it has observed through tla operations. If
+// the same goroutine, with the same observations, is about to do two different
+// things in two executions, it is reading something the checker cannot see (a
+// plain variable another goroutine wrote, map order, the clock), and states
+// that differ in that hidden input would be merged. That is reported rather
+// than explored wrongly.
+func (r *run) checkBehaviour() {
+	c := r.cfg
+	if c.behaviour == nil {
+		c.behaviour = make(map[behaviourKey]digest)
+	}
+	e := &r.enc
+	for _, p := range r.procs {
+		if p.done {
+			continue
+		}
+		e.reset()
+		for i := range p.pending.alts {
+			a := &p.pending.alts[i]
+			a.identify(e)
+			e.bool(a.def)
+			for _, v := range a.tv {
+				e.any(v)
+			}
+			e.byte(0xff)
+		}
+		sig := sum(e.buf)
+		key := behaviourKey{p.id, p.hist}
+		if prev, ok := c.behaviour[key]; !ok {
+			c.behaviour[key] = sig
+		} else if prev != sig {
+			verbs := make([]string, len(p.pending.alts))
+			for i := range p.pending.alts {
+				verbs[i] = p.pending.alts[i].verb
+			}
+			at := ""
+			if loc := p.pending.at.location(); loc != "" {
+				at = " at " + loc
+			}
+			panic(modelErrorf("goroutine %s is about to %s%s, but in another execution it had seen exactly the same results from its tla operations and did something different. "+
+				"It is reading state the checker cannot see: most often a plain variable that another goroutine writes, otherwise map iteration order, time or randomness. "+
+				"Put data shared between goroutines in a tla.Var (or pass it over a tla.Chan), and use tla.Choose for nondeterministic choices",
+				p.name, strings.Join(verbs, " or "), at))
+		}
+	}
 }
 
 func nondeterminism(format string, args ...any) *modelError {

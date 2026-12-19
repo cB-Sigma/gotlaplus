@@ -136,12 +136,15 @@ type config struct {
 	exportDir      string
 	specName       string
 
-	testName string
-	rec      *recorder            // set when the model is being exported to TLA+
-	dead     atomic.Bool          // the watchdog abandoned this search
-	execs    int                  // executions so far in this check
-	progress atomic.Int64         // bumped before every goroutine switch
-	running  atomic.Pointer[proc] // who was switched to last, for the watchdog
+	testName  string
+	behaviour map[behaviourKey]digest // what each goroutine did after each history
+	rec       *recorder               // set when the model is being exported to TLA+
+	dead      atomic.Bool             // the watchdog abandoned this search
+	baseline  int                     // goroutines in the process when the check began
+	strayed   chan *failure           // a goroutine outside the check called into it
+	execs     int                     // executions so far in this check
+	progress  atomic.Int64            // bumped before every goroutine switch
+	running   atomic.Pointer[proc]    // who was switched to last, for the watchdog
 }
 
 // supervise runs the search on its own goroutine and watches it. A model
@@ -171,6 +174,19 @@ func (c *config) supervise(search func(res *Result)) *Result {
 			}
 			res.Elapsed = time.Since(start)
 			return res
+		case f := <-c.strayed:
+			// Usually the scheduler notices too and ends the search itself. If
+			// it is stuck waiting on that goroutine, do not wait for the watchdog.
+			select {
+			case <-done:
+				res.Complete, res.Err = false, &modelError{msg: f.msg}
+			case <-time.After(250 * time.Millisecond):
+				c.dead.Store(true)
+				poisoned.Store(errPoisoned)
+				res = &Result{Err: &modelError{msg: f.msg}}
+			}
+			res.Elapsed = time.Since(start)
+			return res
 		case <-tick.C:
 			now := c.progress.Load()
 			if now != last {
@@ -188,11 +204,13 @@ func (c *config) supervise(search func(res *Result)) *Result {
 				}
 			}
 			c.dead.Store(true)
-			poisoned.Store(modelErrorf("an earlier check in this process abandoned goroutines that were blocked outside the checker's control, so no further checks can run safely; fix that model first"))
+			poisoned.Store(errPoisoned)
 			return &Result{Elapsed: time.Since(start), Err: modelErrorf("%s did not reach a tla operation within %v%s. It is probably blocked on a real channel, sync primitive or sleep, or looping without any tla operation; model code must use the tla equivalents. The stuck goroutines have been abandoned", who, c.watchdog, where)}
 		}
 	}
 }
+
+var errPoisoned = modelErrorf("an earlier check in this process abandoned goroutines that were blocked outside the checker's control, so no further checks can run safely; fix that model first")
 
 // Option configures a check.
 type Option func(*config)
@@ -215,7 +233,7 @@ func IgnoreDeadlock() Option { return func(c *config) { c.ignoreDeadlock = true 
 func Watchdog(d time.Duration) Option { return func(c *config) { c.watchdog = d } }
 
 func newConfig(opts []Option) *config {
-	c := &config{maxStates: 1_000_000, maxDepth: 10_000, watchdog: 10 * time.Second, tlcTimeout: 10 * time.Minute}
+	c := &config{maxStates: 1_000_000, maxDepth: 10_000, watchdog: 10 * time.Second, tlcTimeout: 10 * time.Minute, strayed: make(chan *failure, 1)}
 	for _, o := range opts {
 		o(c)
 	}
