@@ -421,7 +421,12 @@ func (r *run) stray(what string, at callers) {
 // read every stack and look for "created by ... in goroutine N" naming one of
 // the execution's own goroutines.
 func (r *run) leftBehind() *failure {
-	if runtime.NumGoroutine() <= r.cfg.baseline+r.live {
+	n := runtime.NumGoroutine() - r.live
+	if n < r.cfg.baseline {
+		// Something unrelated was still exiting when the check began.
+		r.cfg.baseline = n
+	}
+	if n <= r.cfg.baseline {
 		return nil
 	}
 	buf := make([]byte, 64<<10)
@@ -433,29 +438,44 @@ func (r *run) leftBehind() *failure {
 		}
 		buf = make([]byte, 2*len(buf))
 	}
-	var found *failure
+	type started struct {
+		self, parent uint64
+		site         string // the go statement: "function\n\tfile:line +0x.."
+	}
+	var all []started
+	sites := map[string]bool{}
 	for _, g := range strings.Split(string(buf), "\n\n") {
 		i := strings.LastIndex(g, "\ncreated by ")
 		if i < 0 {
 			continue
 		}
-		by, where, _ := strings.Cut(g[i+len("\ncreated by "):], "\n")
-		fn, parent, ok := strings.Cut(by, " in goroutine ")
+		by := g[i+len("\ncreated by "):]
+		line, where, _ := strings.Cut(by, "\n")
+		fn, parent, ok := strings.Cut(line, " in goroutine ")
 		if !ok || strings.HasPrefix(fn, "iter.") {
 			continue // a model goroutine, or one with no known parent
 		}
-		id, err := strconv.ParseUint(strings.TrimSpace(parent), 10, 64)
-		if err != nil || !slices.Contains(r.goids, id) {
+		st := started{site: fn + "\n" + strings.TrimSpace(where)}
+		fmt.Sscanf(g, "goroutine %d ", &st.self)
+		st.parent, _ = strconv.ParseUint(strings.TrimSpace(parent), 10, 64)
+		all = append(all, st)
+		if slices.Contains(r.goids, st.parent) {
+			sites[st.site] = true
+		}
+	}
+	var found *failure
+	for _, st := range all {
+		// Goroutines from the same go statement in earlier executions are
+		// strays too, though their parents are gone.
+		if !sites[st.site] {
 			continue
 		}
-		var self uint64
-		fmt.Sscanf(g, "goroutine %d ", &self)
-		orphans.Store(self, struct{}{})
+		orphans.Store(st.self, struct{}{})
 		orphaned.Store(true)
-		if found != nil {
+		if found != nil || !slices.Contains(r.goids, st.parent) {
 			continue
 		}
-		where = strings.TrimSpace(where)
+		_, where, _ := strings.Cut(st.site, "\n")
 		if j := strings.LastIndex(where, " +0x"); j >= 0 {
 			where = where[:j]
 		}
