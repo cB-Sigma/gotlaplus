@@ -1,0 +1,605 @@
+package tla
+
+import (
+	"fmt"
+	"iter"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"runtime/debug"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+)
+
+// One check runs at a time per process: the zero-value primitives find the
+// running check through this handle.
+var (
+	checkMu sync.Mutex
+	active  atomic.Pointer[run]
+)
+
+var pkgPrefix = reflect.TypeOf(run{}).PkgPath() + "."
+
+// callers records where in user code an operation was requested.
+type callers [8]uintptr
+
+// here captures the call site. Unwinding the stack is the most expensive part
+// of an operation, so it is done only in executions whose locations can be
+// shown: recorded traces and the first few executions of a check.
+func (r *run) here() (c callers) {
+	if r.locate {
+		runtime.Callers(2, c[:])
+	}
+	return
+}
+
+// location resolves the innermost frame outside this package.
+func (c callers) location() string {
+	frames := runtime.CallersFrames(c[:])
+	for {
+		f, more := frames.Next()
+		if f.PC == 0 {
+			return ""
+		}
+		if strings.HasPrefix(f.Function, "runtime.") {
+			return ""
+		}
+		if !strings.HasPrefix(f.Function, pkgPrefix) || strings.HasSuffix(f.File, "_test.go") {
+			return fmt.Sprintf("%s:%d", filepath.Base(f.File), f.Line)
+		}
+		if !more {
+			return ""
+		}
+	}
+}
+
+func goid() uint64 {
+	var buf [40]byte
+	n := runtime.Stack(buf[:], false)
+	// "goroutine 123 [running]:"
+	var id uint64
+	for _, c := range buf[len("goroutine "):n] {
+		if c < '0' || c > '9' {
+			break
+		}
+		id = id*10 + uint64(c-'0')
+	}
+	return id
+}
+
+// object is a piece of model state the scheduler knows about.
+type object struct {
+	id   string // canonical: creating goroutine's id + creation index
+	auto string // display name when the user gave none
+	kind string
+	name string
+	enc  func(e *encoder) // writes the object's state for fingerprints
+	show func() string    // renders it for traces
+}
+
+func (o *object) label() string {
+	if o.name != "" {
+		return o.name
+	}
+	return o.auto
+}
+
+// alt is one way a pending operation can proceed. Ordinary operations have a
+// single alt; select has one per case.
+type alt struct {
+	obj  *object
+	verb string // what the goroutine is waiting to do, e.g. "lock mu"
+
+	// ready and fire describe an alt that proceeds on its own. fire applies
+	// the effect and returns a description for the trace and the bytes the
+	// goroutine observed (folded into its history).
+	ready func() bool
+	fire  func() (desc string, obs []byte)
+
+	// Channel alts are matched by the scheduler: an unbuffered send needs a
+	// partner goroutine with a receive alt on the same channel.
+	send    *chanCore
+	sendVal any
+	recv    *chanCore
+	deliver func(v any, ok bool)
+
+	def bool // select's default case
+}
+
+type op struct {
+	at   callers
+	alts []alt
+}
+
+type proc struct {
+	id       string
+	name     string
+	fn       func()
+	next     func() (struct{}, bool) // switches to the goroutine until it parks
+	stop     func()
+	park     func(struct{}) bool // called on the goroutine: switch back to the scheduler
+	goid     uint64
+	started  bool
+	done     bool
+	exiting  bool
+	pending  *op
+	chosen   int
+	panicMsg string
+	hist     digest
+	kids     int
+	objs     int
+}
+
+func (p *proc) observe(a *alt, obs []byte) {
+	var e encoder
+	e.raw(p.hist[:])
+	if a.obj != nil {
+		e.string(a.obj.id)
+	}
+	e.string(a.verb)
+	e.raw(obs)
+	p.hist = sum(e.buf)
+}
+
+type failure struct {
+	kind  ViolationKind
+	name  string
+	msg   string
+	at    callers
+	stack string
+}
+
+type invariant struct {
+	name string
+	fn   func() bool
+}
+
+// choice is one enabled transition: goroutine p takes alt; for a rendezvous,
+// partner q simultaneously takes qalt.
+type choice struct {
+	p    *proc
+	alt  int
+	q    *proc
+	qalt int
+}
+
+type run struct {
+	cfg      *config
+	procs    []*proc
+	cur      *proc
+	firing   *proc // goroutine whose operation the scheduler is applying
+	fresh    []*proc
+	objs     []*object
+	invs     []invariant
+	inInv    bool
+	invObjs  int
+	aborting bool
+	failure  *failure
+	foreign  atomic.Pointer[failure]
+	checkID  bool // verify callers are goroutines this run controls
+	locate   bool // capture call sites
+	kinds    map[string]int
+	enc      encoder
+}
+
+func current(what string) *run {
+	r := active.Load()
+	if r == nil {
+		panic("tla: " + what + " used outside a model; call it from the function passed to tla.Check or tla.Run")
+	}
+	return r
+}
+
+func (r *run) register(kind, name string, enc func(*encoder), show func() string) *object {
+	o := &object{kind: kind, name: name, enc: enc, show: show}
+	if name == "" {
+		if r.kinds == nil {
+			r.kinds = make(map[string]int)
+		}
+		r.kinds[kind]++
+		o.auto = fmt.Sprintf("%s#%d", kind, r.kinds[kind])
+	}
+	if r.inInv || r.cur == nil {
+		r.invObjs++
+		o.id = fmt.Sprintf("inv#%d", r.invObjs)
+	} else {
+		r.cur.objs++
+		o.id = fmt.Sprintf("%s#%d", r.cur.id, r.cur.objs)
+	}
+	r.objs = append(r.objs, o)
+	return o
+}
+
+func (r *run) spawn(name string, fn func()) *proc {
+	p := &proc{fn: fn}
+	if r.cur == nil {
+		p.id, p.name = "0", "main"
+	} else {
+		r.cur.kids++
+		p.id = fmt.Sprintf("%s.%d", r.cur.id, r.cur.kids)
+		p.name = name
+		if p.name == "" {
+			p.name = "g" + strings.TrimPrefix(p.id, "0.")
+		}
+	}
+	r.procs = append(r.procs, p)
+	r.fresh = append(r.fresh, p)
+	return p
+}
+
+// unwind is the panic value used to tear a model goroutine down: on abort,
+// or after a failed assertion. Deferred functions run on the way out.
+type unwind struct{}
+
+func (p *proc) main(r *run) {
+	if r.checkID {
+		p.goid = goid()
+	}
+	defer func() {
+		v := recover()
+		if _, ok := v.(unwind); !ok && v != nil && !r.aborting && r.failure == nil {
+			if me, ok := v.(*modelError); ok {
+				r.failure = &failure{kind: modelFault, msg: me.msg}
+			} else {
+				r.failure = &failure{kind: Panic, msg: fmt.Sprint(v), stack: userStack(debug.Stack())}
+			}
+		}
+		p.done = true
+		p.pending = nil
+	}()
+	p.fn()
+}
+
+// userStack trims a panic stack down to the frames below the runtime's panic
+// machinery, which is where the model's own code starts.
+func userStack(b []byte) string {
+	s := string(b)
+	if i := strings.Index(s, "panic("); i >= 0 {
+		if j := strings.Index(s[i:], "\n"); j >= 0 {
+			rest := s[i+j+1:]
+			if k := strings.Index(rest, "\n"); k >= 0 {
+				rest = rest[k+1:]
+				if m := strings.Index(rest, pkgPrefix+"(*proc).main"); m >= 0 {
+					rest = rest[:m]
+				}
+				return strings.TrimRight(rest, "\n")
+			}
+		}
+	}
+	return strings.TrimRight(s, "\n")
+}
+
+// stray reports an operation attempted by a goroutine the run does not
+// control, then parks that goroutine for good.
+func (r *run) stray(what string, at callers) {
+	r.foreign.CompareAndSwap(nil, &failure{kind: modelFault, at: at,
+		msg: what + " was called from a goroutine the checker does not control. Start model goroutines with tla.Go, not the go statement."})
+	select {}
+}
+
+// do is called on a model goroutine: publish the pending operation, hand
+// control to the scheduler, and return once the scheduler has fired one of the
+// operation's alts. ok is false when the goroutine is being torn down.
+func (r *run) do(what string, o *op) (chosen int, ok bool) {
+	if r.inInv {
+		panic(modelErrorf("%s is a scheduling operation and cannot be used inside an invariant; read state with Load", what))
+	}
+	if r.cfg.dead.Load() {
+		select {} // the watchdog gave up on this search
+	}
+	p := r.cur
+	if p == nil || (r.checkID && goid() != p.goid) {
+		r.stray(what, o.at)
+	}
+	if p.exiting {
+		return 0, false
+	}
+	if r.aborting {
+		p.exiting = true
+		panic(unwind{})
+	}
+	p.pending = o
+	p.park(struct{}{})
+	if r.aborting {
+		p.exiting = true
+		panic(unwind{})
+	}
+	if p.panicMsg != "" {
+		msg := p.panicMsg
+		p.panicMsg = ""
+		panic(msg)
+	}
+	return p.chosen, true
+}
+
+// step is do for the common single-alt operation.
+func (r *run) step(what string, o *object, verb string, ready func() bool, fire func() (string, []byte)) bool {
+	_, ok := r.do(what, &op{at: r.here(), alts: []alt{{obj: o, verb: verb, ready: ready, fire: fire}}})
+	return ok
+}
+
+func always() bool { return true }
+
+// cur0 is the goroutine whose operation is being applied; effects use it to
+// make that goroutine panic when it resumes.
+func (r *run) cur0() *proc { return r.firing }
+
+// resume runs p until it parks, then runs any goroutines it spawned up to
+// their first operation: a new goroutine has no effect on shared state before
+// that, so starting it is not a separate transition.
+func (r *run) resume(p *proc) {
+	r.cur = p
+	r.cfg.beat(p)
+	if !p.started {
+		p.started = true
+		p.next, p.stop = iter.Pull(func(yield func(struct{}) bool) {
+			p.park = yield
+			p.main(r)
+		})
+	}
+	p.next()
+	for len(r.fresh) > 0 && r.failure == nil {
+		q := r.fresh[0]
+		r.fresh = r.fresh[1:]
+		r.resume(q)
+	}
+}
+
+// abort unwinds every goroutine of the run. Deferred functions run; tla
+// operations inside them return immediately.
+func (r *run) abort() {
+	r.aborting = true
+	for _, p := range r.procs {
+		if !p.started {
+			p.done = true
+			continue
+		}
+		if !p.done {
+			r.cur = p
+			r.cfg.beat(p)
+			p.next()
+		}
+		p.stop()
+	}
+}
+
+func (r *run) sortedProcs() []*proc {
+	ps := make([]*proc, 0, len(r.procs))
+	for _, p := range r.procs {
+		if !p.done {
+			ps = append(ps, p)
+		}
+	}
+	sort.Slice(ps, func(i, j int) bool { return ps[i].id < ps[j].id })
+	return ps
+}
+
+// enabled lists every transition possible in the current state, in a
+// canonical order so that an index into it identifies the same transition in
+// every execution that reaches this state.
+func (r *run) enabled() []choice {
+	ps := r.sortedProcs()
+	var out []choice
+	for _, p := range ps {
+		def := -1
+		solo := false
+		for i := range p.pending.alts {
+			a := &p.pending.alts[i]
+			switch {
+			case a.def:
+				def = i
+			case a.send != nil && !a.send.closed && a.send.cap == 0:
+				for _, q := range ps {
+					if q == p {
+						continue
+					}
+					for j := range q.pending.alts {
+						if q.pending.alts[j].recv == a.send {
+							out = append(out, choice{p: p, alt: i, q: q, qalt: j})
+						}
+					}
+				}
+			case a.ready():
+				solo = true
+				out = append(out, choice{p: p, alt: i})
+			}
+		}
+		// default runs when no case can proceed on its own. A rendezvous
+		// partner that is merely pending does not suppress it: that partner
+		// may not have reached its channel operation yet in real time.
+		if def >= 0 && !solo {
+			out = append(out, choice{p: p, alt: def})
+		}
+	}
+	return out
+}
+
+// fire applies one transition and runs the goroutines involved up to their
+// next operations. It returns the trace description of what happened.
+func (r *run) fire(c choice) (who, what, where string) {
+	a := &c.p.pending.alts[c.alt]
+	who, where = c.p.name, c.p.pending.at.location()
+	if c.q != nil {
+		b := &c.q.pending.alts[c.qalt]
+		v := a.sendVal
+		enc := encodeOne(v)
+		b.deliver(v, true)
+		c.p.observe(a, nil)
+		c.q.observe(b, append(enc, 1))
+		c.q.chosen = c.qalt
+		what = fmt.Sprintf("send %s <- %s, received by %s at %s", a.obj.label(), show(v), c.q.name, c.q.pending.at.location())
+	} else {
+		r.firing = c.p
+		desc, obs := a.fire()
+		c.p.observe(a, obs)
+		what = desc
+	}
+	c.p.chosen = c.alt
+	r.resume(c.p)
+	if c.q != nil && r.failure == nil {
+		r.resume(c.q)
+	}
+	return
+}
+
+// settle is called after every transition: pick up failures raised while the
+// goroutines ran, then evaluate invariants in the new state.
+func (r *run) settle(checkInvariants bool) {
+	if f := r.foreign.Load(); f != nil && r.failure == nil {
+		r.failure = f
+	}
+	if r.failure != nil && r.failure.kind == modelFault {
+		panic(&modelError{msg: r.failure.msg})
+	}
+	if r.failure != nil || !checkInvariants {
+		return
+	}
+	r.inInv = true
+	defer func() { r.inInv = false }()
+	for _, inv := range r.invs {
+		if !r.evalInvariant(inv) {
+			r.failure = &failure{kind: InvariantViolated, name: inv.name}
+			return
+		}
+	}
+}
+
+func (r *run) evalInvariant(inv invariant) (ok bool) {
+	defer func() {
+		if v := recover(); v != nil {
+			if me, isModel := v.(*modelError); isModel {
+				panic(me)
+			}
+			panic(modelErrorf("invariant %q panicked: %v", inv.name, v))
+		}
+	}()
+	return inv.fn()
+}
+
+func (r *run) fingerprint() digest {
+	e := &r.enc
+	e.reset()
+	objs := append([]*object(nil), r.objs...)
+	sort.Slice(objs, func(i, j int) bool { return objs[i].id < objs[j].id })
+	for _, o := range objs {
+		e.string(o.id)
+		o.enc(e)
+	}
+	ps := append([]*proc(nil), r.procs...)
+	sort.Slice(ps, func(i, j int) bool { return ps[i].id < ps[j].id })
+	for _, p := range ps {
+		e.string(p.id)
+		e.bool(p.done)
+		e.raw(p.hist[:])
+	}
+	return sum(e.buf)
+}
+
+func (r *run) snapshot() []VarState {
+	var out []VarState
+	for _, o := range r.objs {
+		if o.show == nil {
+			continue
+		}
+		out = append(out, VarState{Name: o.label(), Value: o.show()})
+	}
+	return out
+}
+
+// blocked describes every unfinished goroutine and what it is waiting for.
+func (r *run) blocked() []string {
+	var out []string
+	for _, p := range r.sortedProcs() {
+		var verbs []string
+		for i := range p.pending.alts {
+			if !p.pending.alts[i].def {
+				verbs = append(verbs, p.pending.alts[i].verb)
+			}
+		}
+		out = append(out, fmt.Sprintf("%s is blocked at %s: %s", p.name, p.pending.at.location(), strings.Join(verbs, " or ")))
+	}
+	return out
+}
+
+// outcome is what one execution of a schedule prefix learned about the state
+// it ended in.
+type outcome struct {
+	fp       digest
+	choices  int
+	fail     *failure
+	blocked  []string
+	steps    []Step
+	finished bool // every goroutine ran to completion
+}
+
+// exec runs the model from the start, following prefix. If parent is non-nil
+// the state before the last step must fingerprint to it; a mismatch means the
+// model did not behave the same way twice.
+func (c *config) exec(model func(), prefix []int32, parent *digest, record bool) (out outcome) {
+	r := &run{cfg: c, checkID: c.execs < 16, locate: record || c.execs < 16}
+	c.execs++
+	active.Store(r)
+	defer func() {
+		r.abort()
+		active.Store(nil)
+	}()
+
+	main := r.spawn("", model)
+	r.fresh = nil
+	r.resume(main)
+	r.settle(len(prefix) == 0)
+	if record {
+		out.steps = append(out.steps, Step{Goroutine: "", Op: "initial state", State: r.snapshot()})
+	}
+	for i, pick := range prefix {
+		if r.failure != nil {
+			panic(nondeterminism("a failure (%s) appeared %d steps earlier than in the previous execution", r.failure.describe(), len(prefix)-i))
+		}
+		last := i == len(prefix)-1
+		if last && parent != nil {
+			if fp := r.fingerprint(); fp != *parent {
+				panic(nondeterminism("the state after %d steps differs from the previous execution of the same schedule", i))
+			}
+		}
+		en := r.enabled()
+		if int(pick) >= len(en) {
+			panic(nondeterminism("step %d wants transition %d but only %d are enabled", i+1, pick, len(en)))
+		}
+		who, what, where := r.fire(en[pick])
+		r.settle(last)
+		if record {
+			out.steps = append(out.steps, Step{Index: i + 1, Goroutine: who, Op: what, Location: where, State: r.snapshot()})
+		}
+	}
+	out.fail = r.failure
+	if out.fail == nil {
+		en := r.enabled()
+		out.choices = len(en)
+		out.finished = len(r.sortedProcs()) == 0
+		if len(en) == 0 && !out.finished {
+			out.blocked = r.blocked()
+		}
+		out.fp = r.fingerprint()
+	}
+	return out
+}
+
+func nondeterminism(format string, args ...any) *modelError {
+	return modelErrorf("the model is not deterministic: "+format+". Model code must not depend on map iteration order, time, randomness or goroutines started with the go statement; use tla.Choose for nondeterministic choices", args...)
+}
+
+func (f *failure) describe() string {
+	switch f.kind {
+	case InvariantViolated:
+		return fmt.Sprintf("invariant %q violated", f.name)
+	case AssertionFailed:
+		return "assertion failed: " + f.msg
+	case Panic:
+		return "panic: " + f.msg
+	case Deadlock:
+		return "deadlock"
+	}
+	return f.msg
+}
