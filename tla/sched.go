@@ -76,6 +76,12 @@ type object struct {
 	name string
 	enc  func(e *encoder) // writes the object's state for fingerprints
 	show func() string    // renders it for traces
+
+	// For the TLA+ export: the kind of object, its channel capacity, and its
+	// current state as a TLA+ expression.
+	tkind string
+	cap   int
+	tlit  func(rec *recorder) string
 }
 
 func (o *object) label() string {
@@ -102,6 +108,14 @@ type alt struct {
 	// one of them.
 	variants func() int
 	fireN    func(k int) (desc string, obs []byte)
+	// variantOf maps the goroutine a variant acts on back to its index, so a
+	// schedule can name the goroutine instead.
+	variantOf func(target string) int
+
+	// For the TLA+ export: the operation's kind and its constant arguments.
+	tk string
+	tv []any
+	td int
 
 	// Channel alts are matched by the scheduler: an unbuffered send needs a
 	// partner goroutine with a receive alt on the same channel.
@@ -155,6 +169,7 @@ type failure struct {
 	msg   string
 	at    callers
 	stack string
+	proc  *proc // the goroutine that failed, if one did
 }
 
 type invariant struct {
@@ -188,6 +203,11 @@ type run struct {
 	checkID  bool      // verify callers are goroutines this run controls
 	locate   bool      // capture call sites
 	record   bool      // build trace descriptions
+	rec      *recorder // when exporting to TLA+: what each goroutine does
+	recStep  bool      // the step being fired is the one to record
+	newProcs []*proc
+	newObjs  []*object
+	updOld   any       // value an Update replaced, for the recorder
 	shown    []*object // objects in creation order, for traces
 	kinds    map[string]int
 	enc      encoder
@@ -201,8 +221,9 @@ func current(what string) *run {
 	return r
 }
 
-func (r *run) register(kind, name string, enc func(*encoder), show func() string) *object {
-	o := &object{kind: kind, name: name, enc: enc, show: show}
+func (r *run) register(kind, name string, enc func(*encoder), show func() string, tlit func(*recorder) string) *object {
+	o := &object{kind: kind, name: name, enc: enc, show: show, tkind: kind, tlit: tlit}
+	r.newObjs = append(r.newObjs, o)
 	if name == "" {
 		if r.kinds == nil {
 			r.kinds = make(map[string]int)
@@ -235,6 +256,12 @@ func (r *run) spawn(name string, fn func()) *proc {
 	} else {
 		r.cur.kids++
 		p.id = fmt.Sprintf("%s.%d", r.cur.id, r.cur.kids)
+		// A goroutine starts out knowing whatever its parent captured for
+		// it, so its history begins from the parent's at the time of the go.
+		var e encoder
+		e.raw(r.cur.hist[:])
+		e.int(int64(r.cur.kids))
+		p.hist = sum(e.buf)
 		p.name = name
 		if p.name == "" {
 			p.name = "g" + strings.TrimPrefix(p.id, "0.")
@@ -248,6 +275,7 @@ func (r *run) spawn(name string, fn func()) *proc {
 	}
 	r.procs[i] = p
 	r.fresh = append(r.fresh, p)
+	r.newProcs = append(r.newProcs, p)
 	return p
 }
 
@@ -265,7 +293,7 @@ func (p *proc) main(r *run) {
 			if me, ok := v.(*modelError); ok {
 				r.failure = &failure{kind: modelFault, msg: me.msg}
 			} else {
-				r.failure = &failure{kind: Panic, msg: fmt.Sprint(v), stack: userStack(debug.Stack())}
+				r.failure = &failure{kind: Panic, msg: fmt.Sprint(v), stack: userStack(debug.Stack()), proc: p}
 			}
 		}
 		p.done = true
@@ -340,8 +368,8 @@ func (r *run) do(what string, o *op) (chosen int, ok bool) {
 }
 
 // step is do for the common single-alt operation.
-func (r *run) step(what string, o *object, verb string, ready func() bool, fire func() (string, []byte)) bool {
-	_, ok := r.do(what, &op{at: r.here(), alts: []alt{{obj: o, verb: verb, ready: ready, fire: fire}}})
+func (r *run) step(what, tk string, tv []any, o *object, verb string, ready func() bool, fire func() (string, []byte)) bool {
+	_, ok := r.do(what, &op{at: r.here(), alts: []alt{{obj: o, verb: verb, ready: ready, fire: fire, tk: tk, tv: tv}}})
 	return ok
 }
 
@@ -465,6 +493,10 @@ func (r *run) fire(c choice) (who, what, where string) {
 	if r.record {
 		who, where = c.p.name, c.p.pending.at.location()
 	}
+	var rc *stepRec
+	if r.rec != nil && r.recStep {
+		rc = r.rec.begin(r, c)
+	}
 	if c.q != nil {
 		b := &c.q.pending.alts[c.qalt]
 		v := a.sendVal
@@ -473,6 +505,10 @@ func (r *run) fire(c choice) (who, what, where string) {
 		c.p.observe(a, nil)
 		c.q.observe(b, append(enc, 1))
 		c.q.chosen = c.qalt
+		if rc != nil {
+			rc.obsP, rc.obsQ = "-", r.rec.atomBytes(enc)
+		}
+
 		if r.record {
 			what = fmt.Sprintf("send %s <- %s, received by %s at %s", a.obj.label(), show(v), c.q.name, c.q.pending.at.location())
 		}
@@ -487,11 +523,22 @@ func (r *run) fire(c choice) (who, what, where string) {
 		}
 		c.p.observe(a, obs)
 		what = desc
+		if rc != nil {
+			rc.solo(r, a, obs)
+		}
 	}
 	c.p.chosen = c.alt
+	r.newProcs, r.newObjs = r.newProcs[:0], r.newObjs[:0]
 	r.resume(c.p)
+	if rc != nil {
+		rc.after(r, c.p, rc.fromP, c.alt, rc.obsP)
+	}
 	if c.q != nil && r.failure == nil {
+		r.newProcs, r.newObjs = r.newProcs[:0], r.newObjs[:0]
 		r.resume(c.q)
+		if rc != nil {
+			rc.after(r, c.q, rc.fromQ, c.qalt, rc.obsQ)
+		}
 	}
 	return
 }
@@ -579,7 +626,8 @@ type outcome struct {
 	fail     *failure
 	blocked  []string
 	steps    []Step
-	finished bool // every goroutine ran to completion
+	indices  []int32 // enabled-set index of each keyed step, when recording
+	finished bool    // every goroutine ran to completion
 }
 
 // exec runs the model from the start, following prefix. If parent is non-nil
@@ -591,6 +639,7 @@ type outcome struct {
 type choiceKey struct {
 	p, q               string
 	alt, qalt, variant int32
+	target             string // for a variant named by the goroutine it acts on
 }
 
 func (r *run) find(id string) *proc {
@@ -608,6 +657,15 @@ func (r *run) resolve(k choiceKey) (choice, bool) {
 	c := choice{p: r.find(k.p), alt: int(k.alt), qalt: int(k.qalt), variant: int(k.variant)}
 	if c.p == nil || c.p.done || c.alt >= len(c.p.pending.alts) {
 		return c, false
+	}
+	if k.target != "" {
+		a := &c.p.pending.alts[c.alt]
+		if a.variantOf == nil {
+			return c, false
+		}
+		if c.variant = a.variantOf(k.target); c.variant < 0 {
+			return c, false
+		}
 	}
 	if k.q != "" {
 		c.q = r.find(k.q)
@@ -634,7 +692,7 @@ type pick struct {
 }
 
 func (c *config) exec(model func(), prefix []pick, parent *digest, record bool) (out outcome) {
-	r := &run{cfg: c, checkID: c.execs < 16, locate: record || c.execs < 16, record: record}
+	r := &run{cfg: c, checkID: c.execs < 16, locate: record || c.execs < 16 || c.rec != nil, record: record, rec: c.rec}
 	c.execs++
 	active.Store(r)
 	defer func() {
@@ -646,6 +704,9 @@ func (c *config) exec(model func(), prefix []pick, parent *digest, record bool) 
 	r.fresh = nil
 	r.resume(main)
 	r.settle(len(prefix) == 0)
+	if r.rec != nil && len(prefix) == 0 {
+		r.rec.initial(r)
+	}
 	if record {
 		out.steps = append(out.steps, Step{Goroutine: "", Op: "initial state", State: r.snapshot()})
 	}
@@ -659,6 +720,7 @@ func (c *config) exec(model func(), prefix []pick, parent *digest, record bool) 
 				panic(nondeterminism("the state after %d steps differs from the previous execution of the same schedule", i))
 			}
 		}
+		r.recStep = last
 		var ch choice
 		if pk.key != nil {
 			var ok bool
@@ -672,6 +734,16 @@ func (c *config) exec(model func(), prefix []pick, parent *digest, record bool) 
 			}
 			ch = en[pk.idx]
 		}
+		if record && pk.key != nil {
+			// Report the index too, so the schedule can be written as a token.
+			for n, e := range r.enabled() {
+				if e.p == ch.p && e.alt == ch.alt && e.q == ch.q && e.qalt == ch.qalt && e.variant == ch.variant {
+					out.indices = append(out.indices, int32(n))
+				}
+			}
+		} else if record {
+			out.indices = append(out.indices, pk.idx)
+		}
 		who, what, where := r.fire(ch)
 		r.settle(last)
 		if record {
@@ -679,6 +751,9 @@ func (c *config) exec(model func(), prefix []pick, parent *digest, record bool) 
 		}
 	}
 	out.fail = r.failure
+	if out.fail != nil && out.fail.kind == InvariantViolated && r.rec != nil {
+		r.rec.bad(r)
+	}
 	if out.fail == nil {
 		en := r.enabled()
 		out.choices = make([]choiceKey, len(en))

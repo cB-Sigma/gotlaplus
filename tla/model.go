@@ -55,7 +55,7 @@ func Assert(cond bool, format string, args ...any) {
 		return
 	}
 	if r.failure == nil {
-		r.failure = &failure{kind: AssertionFailed, msg: msg, at: r.here()}
+		r.failure = &failure{kind: AssertionFailed, msg: msg, at: r.here(), proc: p}
 	}
 	p.exiting = true
 	panic(unwind{})
@@ -71,7 +71,7 @@ func Choose[T any](options ...T) T {
 	}
 	o := &op{at: r.here(), alts: make([]alt, len(options))}
 	for i := range options {
-		o.alts[i] = alt{verb: "choose", ready: always, fire: func() (string, []byte) {
+		o.alts[i] = alt{verb: "choose", tk: "choose", ready: always, fire: func() (string, []byte) {
 			return r.say("choose %v", lazy(options[i])), encodeOne(i)
 		}}
 	}
@@ -88,5 +88,5 @@ func Choose[T any](options ...T) T {
 // not atomic in the system being modelled.
 func Yield(label string) {
 	r := current("Yield")
-	r.step("Yield", nil, label, always, func() (string, []byte) { return label, nil })
+	r.do("Yield", &op{at: r.here(), alts: []alt{{verb: label, tk: "yield", ready: always, fire: func() (string, []byte) { return label, nil }}}})
 }

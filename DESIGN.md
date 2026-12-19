@@ -1,213 +1,177 @@
-# gotlaplus design (draft for owner review)
+# gotlaplus design
 
-Status: proposal. Nothing here is built yet except a 200-line throwaway spike
-that validated the scheduler and the state-hashing idea (numbers below).
+This describes how gotlaplus works today and why. The README covers how to
+use it.
 
-## What a user writes
+## Goals
 
-```go
-import "github.com/cB-Sigma/gotlaplus/tla"
+- The input is ordinary-looking Go: goroutines, channels, select, mutexes.
+- Checking is native by default. A user needs nothing but `go get`.
+- A check is a `go test` case, and a violation is a readable, replayable
+  trace: the shortest one.
+- TLC is available as a second engine, behind one switch, so its verdict can
+  be used or compared with the native one.
+- Anything the checker cannot handle is an error with an explanation, never a
+  silent approximation.
 
-func TestCounter(t *testing.T) {
-	tla.Check(t, func(m *tla.Model) {
-		count := tla.NewVar(m, "count", 0)
-		var mu tla.Mutex
-		var wg tla.WaitGroup
+## The scheduler
 
-		for i := 0; i < 2; i++ {
-			wg.Add(1)
-			tla.Go(func() {
-				defer wg.Done()
-				mu.Lock()
-				count.Store(count.Load() + 1)
-				mu.Unlock()
-			})
-		}
+Each model goroutine is a real goroutine, but exactly one runs at a time.
+Every operation on a `tla` primitive is a scheduling point: the goroutine
+publishes the operation it wants to perform and parks. When every goroutine is
+parked the scheduler knows all pending operations, so it can compute exactly
+which transitions are enabled:
 
-		m.Invariant("count never exceeds workers", func() bool { return count.Peek() <= 2 })
-		wg.Wait()
-		tla.Assert(count.Load() == 2, "lost update")
-	})
-}
-```
+- a send on a full channel, a lock on a held mutex, a `Wait` on a non-zero
+  wait group are not enabled;
+- an unbuffered send is enabled only together with a pending receive on the
+  same channel, and the two fire as one transition;
+- a `select` contributes one transition per case that can proceed, and its
+  `default` only when no case can proceed on its own;
+- `Signal` contributes one transition per waiter it could wake.
 
-Remove the lock and `go test` fails with the shortest schedule that loses an
-update, printed step by step (goroutine, operation, source line, variable
-values) plus a `GOTLA_REPLAY=...` token. `tla.Replay(t, token, model)` pins
-that schedule as a deterministic regression test.
+The scheduler evaluates the invariants in that state, picks a transition,
+applies its effect and resumes the goroutine until its next operation. A state
+with unfinished goroutines and no enabled transition is a deadlock. A new
+goroutine runs up to its first operation as part of the step that started it,
+since it cannot affect shared state before then.
 
-Public surface for milestone 1:
+Handing control between the scheduler and a goroutine uses `iter.Pull`
+coroutines: a direct switch with no trip through the Go scheduler. The first
+version used channels and spent most of its time waking OS threads; coroutines
+made the search several times faster.
 
-| Go | gotlaplus |
-| --- | --- |
-| `go f()` | `tla.Go(f)` |
-| `make(chan T, n)`, `<-`, `close` | `tla.NewChan[T](n)`, `Send`, `Recv`, `Close` |
-| `select` | `tla.Select(ch.OnRecv(fn), ch2.OnSend(v, fn), tla.Default(fn))` |
-| `sync.Mutex`, `RWMutex`, `WaitGroup`, `Once` | `tla.Mutex`, `tla.RWMutex`, `tla.WaitGroup`, `tla.Once` (zero value usable) |
-| shared variable / `atomic.*` | `tla.Var[T]` (`Load`, `Store`, `CompareAndSwap`; `Peek` inside invariants) |
-| nondeterministic input | `tla.Choose(m, values...)` |
-| checks | `m.Invariant(name, fn)`, `tla.Assert(cond, msg)`, deadlock detection on by default |
-| bounds | `tla.MaxDepth(n)`, `tla.MaxStates(n)` |
+A few primitives are modelled in two steps because Go's are: `RWMutex.Lock`
+first announces the writer (which stops new readers) and then waits for
+current readers, which is what makes a recursive `RLock` deadlock against a
+writer, as it does in Go. `Cond.Wait` joins the waiters, unlocks, waits to be
+woken and locks again.
 
-## Engine
+## The search
 
-**Controlled scheduler.** Each model goroutine is a real goroutine, but exactly
-one runs at a time. Every `tla` operation is a scheduling point: the goroutine
-publishes the operation it wants to perform and parks. When all goroutines are
-parked the scheduler knows every pending operation, so it can compute exactly
-which are enabled (a send on a full channel is not, a lock on a held mutex is
-not, an unbuffered send needs a pending receiver and is one joint step). It
-checks invariants in that state, picks one enabled step, applies its effect
-atomically and resumes that goroutine until its next operation. No enabled
-step while some goroutine is unfinished is a deadlock. `select` contributes
-one choice per ready case; `default` only when none is ready, as in Go.
+Breadth-first over schedules. A model's state lives in Go stacks and cannot be
+snapshotted, so every schedule prefix is re-executed from the start of the
+model. Breadth-first order is what makes the first violation found the
+shortest one.
 
-**Search.** Breadth-first over schedule prefixes, re-executing the model from
-the start for each prefix (the state lives in Go stacks and cannot be
-snapshotted). BFS is what makes the reported counterexample the shortest one.
+**State identity.** A state's fingerprint covers the value of every `tla`
+object (through a canonical, type-tagged encoding of Go values) and, per
+goroutine, a running hash of everything it has observed: each operation and
+its result. A deterministic goroutine's local state is a function of what it
+has observed (and, for a child, of what its parent had observed when starting
+it), so two prefixes with equal fingerprints behave identically from there on
+and the second is not expanded. This never merges states that differ. It
+merges less than a checker that can see local variables would: two different
+histories that reach the same local state stay separate, which also means a
+goroutine that loops forever has infinitely many states and must be bounded.
 
-**State hashing.** A state fingerprint is: the value of every `tla` object
-(vars, channel buffers, lock holders, waitgroup counters) plus, per goroutine,
-a hash of everything it has observed so far (each operation and its result).
-A deterministic goroutine's local state is a function of what it observed, so
-two prefixes with the same fingerprint behave identically from there on and
-the second is pruned. This is sound (it never merges states that differ) but
-merges less than TLC would: two different histories that happen to reach the
-same local state stay separate. Spike measurements, N goroutines doing a
-locked increment:
+**Determinism check.** Re-executing a prefix must reproduce the fingerprint
+recorded for it. If it does not, the model depends on something the checker
+does not control, and the check stops with an error.
 
-| N | executions without pruning | with pruning |
-| --- | --- | --- |
-| 2 | 98 | 38 |
-| 3 | 3,545 | 206 |
-| 4 | not run | 1,122 |
+## Failing loudly
 
-Sleep-set / partial-order reduction is layered on later as an optimisation;
-it must not change verdicts, and the conformance suite is what checks that.
+- A goroutine that blocks on a real channel, mutex or sleep never reaches a
+  scheduling point. The search runs under a watchdog that reports which
+  goroutine and where; the process then refuses further checks, because the
+  abandoned goroutines could wake up at any time.
+- An operation called from a goroutine the scheduler did not start (a `go`
+  statement) is detected by goroutine identity during the first executions of
+  a check and reported.
+- A value the encoder cannot fingerprint (a func, a channel, an unsafe
+  pointer) is an error naming the type.
+- Scheduling operations inside an invariant are an error.
+- Hitting `MaxDepth` or `MaxStates` makes the result incomplete, and `Check`
+  fails on an incomplete result.
 
-**Rules the model must follow, and how we fail loudly.**
-- All state shared between goroutines goes through `tla` types. A plain
-  captured variable written by one goroutine and read by another is invisible
-  to the scheduler. Documented; a `gotlaplus vet` analyzer flags it later.
-- Model code must be deterministic apart from `tla.Choose` (no map-order
-  dependence, wall clock, or `math/rand`). Replays verify they reach the same
-  fingerprint and fail with a clear message if not.
-- A goroutine that blocks on a real channel or `sync` primitive never reaches
-  a scheduling point; a watchdog reports which goroutine and where.
-- Values stored in vars and channels must be hashable by our canonical encoder
-  (numbers, strings, bools, structs, arrays, slices, maps). Funcs, channels and
-  unsafe pointers are rejected with an error naming the type.
-- Unbounded loops make the history grow forever. Hitting `MaxDepth` or
-  `MaxStates` is reported as "search was truncated", never as a pass.
-- One check runs at a time per process (the drop-in zero-value types find the
-  running check through a process-wide handle).
+One rule is not enforced yet: shared state must live in `tla` types. A plain
+variable shared between goroutines is invisible to the scheduler.
 
-**Liveness (later milestone).** The search already produces a graph of
-fingerprints; recording its edges gives us what `Eventually` / `LeadsTo` need:
-look for a fair cycle (weak fairness per goroutine) in which the property
-never holds, and report it as a lasso. The `Model` API leaves room for
-`m.Eventually`, `m.LeadsTo`, `tla.Fair`.
+## Counterexamples and replay
 
-## TLC as a second backend
+A schedule is a list of indices into the canonically ordered set of enabled
+transitions, printed as a token. Replaying walks the token one step at a time
+and reports the violation where it occurs. A token that no longer fits the
+model is reported as such.
 
-The native engine is the default and needs nothing but Go. TLC is a
-first-class alternative chosen with one switch, for users who want TLC's
-track record or (before we have our own) its liveness checking:
+## TLC as a second engine
 
-```go
-tla.Check(t, model)                     // native
-tla.Check(t, model, tla.WithTLC())      // same model, checked by TLC
-tla.Check(t, model, tla.CrossCheck())   // both; fail if they disagree
-```
+A running closure cannot be turned into TLA+ text. Two designs were possible:
 
-`GOTLA_BACKEND=native|tlc|both go test ./...` overrides the option, so CI can
-cross-check a whole suite without editing tests. `gotlaplus export` writes the
-`.tla`/`.cfg` to disk for people who want to run TLC themselves.
+1. **Translate Go source to TLA+.** Produces an idiomatic spec, but only for a
+   subset of Go, and it is a compiler: models using helpers, closures over
+   loop variables, methods or generics would be refused.
+2. **Record behaviour, define semantics.** Run the model natively and record,
+   per goroutine, a tree: one node per distinct history, edges labelled with
+   the operation taken and the result observed. Emit the trees as TLA+ tables
+   next to fixed TLA+ definitions of every primitive, and let TLC explore the
+   interleavings.
 
-**Translation.** TLC mode cannot work from running closures, so it reads the
-model's source: it locates the function passed to `tla.Check`, loads the
-package with `go/packages`, and translates it to TLA+ (one process per
-`tla.Go`, a `pc` per process, locals as per-process variables, channels as
-sequences, mutexes as owner variables, invariants into the `.cfg`). The
-translatable subset is documented: the `tla` primitives, straight-line code,
-`if`, `for`, calls to functions in the same package (inlined), and
-ints/bools/strings/structs/arrays/slices/maps. Anything else stops TLC mode
-with the construct and its file:line. The native engine accepts more (any
-deterministic Go helper); such models pass natively and say exactly why they
-cannot go to TLC when asked to.
+gotlaplus does the second. It works for every model the native engine accepts
+(with the two restrictions below) and its state definition is the same as the
+native one, so distinct-state counts can be compared directly.
 
-**Running TLC.** Needs Java only in this mode. The jar comes from
-`tla.TLCJar(path)` or `GOTLA_TLA2TOOLS`; with `GOTLA_TLC_DOWNLOAD=1` a pinned,
-checksum-verified `tla2tools.jar` is fetched into the user cache directory.
-Nothing is downloaded unless asked. Missing Java or jar is a test failure
-with the fix in the message, not a silent skip.
+What this buys, and what it does not: TLC re-derives enabledness, all
+interleavings, the semantics of each primitive, deadlock and the reachable
+state space from independent definitions. The spec has an `unexplored` flag
+that TLC sets if it ever reaches a (node, operation, observation) the native
+search never recorded, and an invariant that the flag stays false; that is how
+a behaviour missed by the native engine shows up. TLC does not re-derive what
+goroutine bodies compute or whether a Go invariant holds in a state; those are
+executed and recorded (invariants as the set of states where they returned
+false).
 
-**Mapping results back.** Every `pc` label the translator emits carries its
-goroutine name and source line, so a TLC counterexample is turned into the
-same step-by-step Go trace the native engine prints. It is also converted
-into a native replay token, which means a TLC-found bug can be replayed (and
-debugged) as real Go, and the conversion itself is checked: if the native
-replay does not reproduce the violation, that is reported as a disagreement.
+Mapping back: the spec carries a `last` variable naming the transition taken
+into each state (kept out of state identity with a `VIEW`). TLC's trace is
+read as a list of transitions, run natively with recording on, and printed as
+an ordinary Go trace with a replay token. If TLC's schedule does not reproduce
+natively, that is reported as a disagreement.
 
-**Cross-check and state counts.** The two engines define a state
-differently: TLC sees `pc` + locals, the native engine sees each goroutine's
-observation history. To make distinct-state counts comparable, cross-check
-mode emits the spec with one extra history variable per process that mirrors
-the native fingerprint; `pc` and locals are a function of that history, so
-the counts must then be equal, and any difference is a real disagreement
-between the Go primitives and their TLA+ translation. Plain TLC mode leaves
-the history variables out, so users see TLC's natural (smaller or equal)
-count. Cross-check fails on any difference in verdict, violated property,
-counterexample length, or (history-augmented) distinct-state count.
+Cross-check compares the verdict, the length of the shortest counterexample
+and, for passing models, the number of distinct states.
 
-This is two implementations of the primitives' semantics, one in Go and one
-in TLA+. That is deliberate: cross-check and the conformance suite (every
-example, both backends, in CI) are what keep them honest.
+Restrictions in TLC mode, both reported with an explanation:
 
-## Alternatives considered
+- the native search has to complete within its bounds, since TLC needs every
+  goroutine's full tree;
+- object identity must not depend on the schedule. Objects made with a
+  constructor are identified by their creator and creation order. A zero-value
+  object is identified when first used, and if which goroutine gets there
+  first depends on the schedule, the same point in a goroutine would have two
+  different pending operations.
 
-- **Interpret the Go subset instead of running it** (compile the model to an
-  automaton, explore it like TLC). Exact TLC state counts, real `go`/`chan`
-  syntax, no re-execution. Rejected as the default because models could not
-  call ordinary Go helpers and a replay would not be real Go you can debug.
-  The TLC requirement strengthens the case for it: one representation would
-  serve both backends and state counts would match TLC with no history
-  variables. It is the main decision to confirm before building.
-- **Depth-first stateless search with DPOR** (Loom, detest). Scales further
-  but does not give shortest traces or a state graph for liveness.
-- **Rewriting real `go`/`chan`/`sync` code via `go test -overlay`.** Attractive
-  for the "ordinary Go" promise; planned after milestone 1, on top of the same
-  runtime.
+The conformance suite runs the examples and at least one model per primitive
+under both engines. A mutation test alters the TLA+ semantics in several ways
+and requires each to be detected.
 
-## Prior art and overlap
+## What is next
 
-- **k1LoW/detest** (MIT, ~94k lines, very active). Same core technique family:
-  in-process, exhaustive-within-bounds schedule exploration, invariants,
-  replay tokens, optional partial-order reduction, built on
-  `testing/synctest`. Different target: it simulates the *client boundary* of
-  real services (a full PostgreSQL/MySQL simulation behind `database/sql`,
-  HTTP round-trippers, queues, crash and message-loss injection) to test
-  production code. It has no channel/select model, no state hashing (purely
-  stateless), no shortest-trace guarantee, no TLA+ export, and is designed to
-  be driven by an AI agent skill. Overlap is real in the engine idea and in
-  "invariants + replay under go test"; it is small in what the user models.
-- **haru0017/diexodos**: explicit `State` struct + guarded actions, BFS,
-  liveness with fairness, under `go test`. Closest to TLA+ semantics, but the
-  input is a state machine, not goroutines and channels. No licence file.
-- **EmanuelCorreaAR/rupurace**: explicit cooperative steps, paused by its
-  author after 0.4.1.
-- **go-tla, Gomela**: extract models from real Go and need TLC/Spin; no user
-  invariants. **tlago, tla-go, gotla**: front ends to TLC for `.tla` files.
-- **Loom / Shuttle / Stateright**: the drop-in-primitives idea is Loom's; the
-  pending-operation scheduler is the CHESS lineage; BFS with fingerprints is
-  Stateright/TLC.
+- **Liveness.** The search already has the state graph; recording its edges
+  allows looking for fair cycles in which a property never holds. On the TLC
+  side the recorded-state approach extends to temporal properties over
+  recorded predicates.
+- **Reduction.** Sleep sets or partial-order reduction to cut the number of
+  re-executions, and parallel workers. Any reduction has to leave verdicts and
+  shortest-trace lengths unchanged, which the conformance suite can check.
+- **Source-level export** for a documented subset, producing idiomatic TLA+.
+- **An analyzer** for the rules that are not enforced at run time.
 
-## Milestones
+## Prior art
 
-1. Engine: scheduler, `Var`/`Chan`/`Select`/`Mutex`/`RWMutex`/`WaitGroup`/`Once`,
-   invariants, asserts, deadlock detection, trace printing, replay, bounds.
-   Examples: lost update, bounded queue, dining philosophers, two-phase commit.
-2. TLC backend: translator for the documented subset, `WithTLC`, trace
-   mapping, `CrossCheck`, `gotlaplus export`, conformance suite in CI.
-3. Docs site, README, `gotlaplus vet`.
-4. Liveness and fairness; partial-order reduction; overlay rewriting.
+- [Loom](https://github.com/tokio-rs/loom) (Rust): drop-in primitives under a
+  controlled scheduler.
+- CHESS: scheduling at the level of pending synchronisation operations.
+- TLC and [Stateright](https://github.com/stateright/stateright):
+  breadth-first search over hashed states.
+- [detest](https://github.com/k1LoW/detest) (Go): exhaustive schedule
+  exploration of production code at its `database/sql`, HTTP and queue
+  boundaries, built on `testing/synctest`, stateless, with optional
+  partial-order reduction. Same family of technique, different target: it has
+  no channel or select model and no TLA+ connection.
+- [diexodos](https://github.com/haru0017/diexodos) (Go): explicit state type
+  and guarded actions, with liveness and fairness.
+- [go-tla](https://github.com/fanyang89/go-tla),
+  [Gomela](https://github.com/nicolasdilley/Gomela): extract models from real
+  Go for TLC or Spin.
+- [TLA-ts](https://github.com/aidenybai/tla-ts): the same idea for
+  TypeScript, and the prompt for this project.

@@ -116,6 +116,10 @@ type Result struct {
 	// control). No verdict is given when Err is set.
 	Err     error
 	Elapsed time.Duration
+	// Backend is the engine that produced the verdict: "native", "tlc", or
+	// "native+tlc" for a cross-check. TLC is set when TLC ran.
+	Backend string
+	TLC     *TLCRun
 }
 
 // OK reports whether the search was exhaustive and found nothing.
@@ -126,8 +130,14 @@ type config struct {
 	maxDepth       int
 	ignoreDeadlock bool
 	watchdog       time.Duration
+	backend        backend
+	jar            string
+	tlcTimeout     time.Duration
+	exportDir      string
+	specName       string
 
 	testName string
+	rec      *recorder            // set when the model is being exported to TLA+
 	dead     atomic.Bool          // the watchdog abandoned this search
 	execs    int                  // executions so far in this check
 	progress atomic.Int64         // bumped before every goroutine switch
@@ -205,9 +215,17 @@ func IgnoreDeadlock() Option { return func(c *config) { c.ignoreDeadlock = true 
 func Watchdog(d time.Duration) Option { return func(c *config) { c.watchdog = d } }
 
 func newConfig(opts []Option) *config {
-	c := &config{maxStates: 1_000_000, maxDepth: 10_000, watchdog: 10 * time.Second}
+	c := &config{maxStates: 1_000_000, maxDepth: 10_000, watchdog: 10 * time.Second, tlcTimeout: 10 * time.Minute}
 	for _, o := range opts {
 		o(c)
+	}
+	switch strings.ToLower(os.Getenv("GOTLA_BACKEND")) {
+	case "native":
+		c.backend = backendNative
+	case "tlc":
+		c.backend = backendTLC
+	case "both":
+		c.backend = backendBoth
 	}
 	return c
 }
@@ -226,7 +244,13 @@ type TB interface {
 // Run explores every interleaving of model and returns what it found. Use it
 // when a violation is the expected outcome; use Check in ordinary tests.
 func Run(model func(), opts ...Option) *Result {
-	return newConfig(opts).explore(model)
+	c := newConfig(opts)
+	if c.backend != backendNative {
+		return c.viaTLC(model)
+	}
+	res := c.explore(model)
+	res.Backend = "native"
+	return res
 }
 
 // Check explores every interleaving of model and fails the test if a
@@ -237,6 +261,10 @@ func Check(t TB, model func(), opts ...Option) *Result {
 	t.Helper()
 	if token := os.Getenv("GOTLA_REPLAY"); token != "" {
 		return Replay(t, token, model, opts...)
+	}
+	if n, ok := t.(interface{ Name() string }); ok && n.Name() != "" {
+		// Name the TLA+ module after the test unless the caller chose a name.
+		opts = append([]Option{SpecName(n.Name())}, opts...)
 	}
 	res := Run(model, opts...)
 	report(t, res)
@@ -289,10 +317,10 @@ func report(t TB, res *Result) {
 
 const tokenPrefix = "v1:"
 
-func formatToken(prefix []pick) string {
-	parts := make([]string, len(prefix))
-	for i, p := range prefix {
-		parts[i] = strconv.Itoa(int(p.idx))
+func formatToken(indices []int32) string {
+	parts := make([]string, len(indices))
+	for i, n := range indices {
+		parts[i] = strconv.Itoa(int(n))
 	}
 	return tokenPrefix + strings.Join(parts, ".")
 }

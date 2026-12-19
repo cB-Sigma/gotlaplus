@@ -33,7 +33,7 @@ func (m *Mutex) core(r *run) *mutexCore {
 				return "locked by " + c.holder
 			}
 			return "unlocked"
-		})
+		}, func(*recorder) string { return tlaBool(c.held) })
 		m.c = c
 	}
 	return m.c
@@ -43,7 +43,7 @@ func (m *Mutex) core(r *run) *mutexCore {
 func (m *Mutex) Lock() {
 	r := current("Mutex.Lock")
 	c := m.core(r)
-	r.step("Mutex.Lock", c.obj, "lock "+c.obj.label(), func() bool { return !c.held }, func() (string, []byte) {
+	r.step("Mutex.Lock", "lock", nil, c.obj, "lock "+c.obj.label(), func() bool { return !c.held }, func() (string, []byte) {
 		c.held, c.holder = true, r.cur0().name
 		return "lock " + c.obj.label(), nil
 	})
@@ -54,7 +54,7 @@ func (m *Mutex) TryLock() bool {
 	r := current("Mutex.TryLock")
 	c := m.core(r)
 	var got bool
-	r.step("Mutex.TryLock", c.obj, "try-lock "+c.obj.label(), always, func() (string, []byte) {
+	r.step("Mutex.TryLock", "trylock", nil, c.obj, "try-lock "+c.obj.label(), always, func() (string, []byte) {
 		if got = !c.held; got {
 			c.held, c.holder = true, r.cur0().name
 			return "try-lock " + c.obj.label() + " = true", []byte{1}
@@ -69,7 +69,7 @@ func (m *Mutex) TryLock() bool {
 func (m *Mutex) Unlock() {
 	r := current("Mutex.Unlock")
 	c := m.core(r)
-	r.step("Mutex.Unlock", c.obj, "unlock "+c.obj.label(), always, func() (string, []byte) {
+	r.step("Mutex.Unlock", "unlock", nil, c.obj, "unlock "+c.obj.label(), always, func() (string, []byte) {
 		if !c.held {
 			r.cur0().panicMsg = "unlock of unlocked mutex " + c.obj.label()
 			return "unlock " + c.obj.label() + " while unlocked", []byte{2}
@@ -117,11 +117,13 @@ func (m *RWMutex) core(r *run) *rwCore {
 			case c.writer:
 				return "write-locked"
 			case c.pending:
-				return c.run.say("%d readers, writer waiting", c.readers)
+				return fmt.Sprintf("%d readers, writer waiting", c.readers)
 			case c.readers > 0:
-				return c.run.say("%d readers", c.readers)
+				return fmt.Sprintf("%d readers", c.readers)
 			}
 			return "unlocked"
+		}, func(*recorder) string {
+			return fmt.Sprintf("[readers |-> %d, writer |-> %s, pending |-> %s]", c.readers, tlaBool(c.writer), tlaBool(c.pending))
 		})
 		m.c = c
 	}
@@ -134,13 +136,13 @@ func (m *RWMutex) Lock() {
 	r := current("RWMutex.Lock")
 	c := m.core(r)
 	label := c.obj.label()
-	if !r.step("RWMutex.Lock", c.obj, "announce writer on "+label, func() bool { return !c.pending }, func() (string, []byte) {
+	if !r.step("RWMutex.Lock", "rwannounce", nil, c.obj, "announce writer on "+label, func() bool { return !c.pending }, func() (string, []byte) {
 		c.pending = true
 		return "write-lock " + label + ": announce, new readers now wait", nil
 	}) {
 		return
 	}
-	r.step("RWMutex.Lock", c.obj, "write-lock "+label, func() bool { return c.readers == 0 }, func() (string, []byte) {
+	r.step("RWMutex.Lock", "rwlock", nil, c.obj, "write-lock "+label, func() bool { return c.readers == 0 }, func() (string, []byte) {
 		c.writer = true
 		return "write-lock " + label, nil
 	})
@@ -150,7 +152,7 @@ func (m *RWMutex) Lock() {
 func (m *RWMutex) Unlock() {
 	r := current("RWMutex.Unlock")
 	c := m.core(r)
-	r.step("RWMutex.Unlock", c.obj, "write-unlock "+c.obj.label(), always, func() (string, []byte) {
+	r.step("RWMutex.Unlock", "rwunlock", nil, c.obj, "write-unlock "+c.obj.label(), always, func() (string, []byte) {
 		if !c.writer {
 			r.cur0().panicMsg = "Unlock of unlocked RWMutex " + c.obj.label()
 			return "write-unlock " + c.obj.label() + " while not write-locked", []byte{2}
@@ -164,7 +166,7 @@ func (m *RWMutex) Unlock() {
 func (m *RWMutex) RLock() {
 	r := current("RWMutex.RLock")
 	c := m.core(r)
-	r.step("RWMutex.RLock", c.obj, "read-lock "+c.obj.label(), func() bool { return !c.pending }, func() (string, []byte) {
+	r.step("RWMutex.RLock", "rlock", nil, c.obj, "read-lock "+c.obj.label(), func() bool { return !c.pending }, func() (string, []byte) {
 		c.readers++
 		return "read-lock " + c.obj.label(), nil
 	})
@@ -174,7 +176,7 @@ func (m *RWMutex) RLock() {
 func (m *RWMutex) RUnlock() {
 	r := current("RWMutex.RUnlock")
 	c := m.core(r)
-	r.step("RWMutex.RUnlock", c.obj, "read-unlock "+c.obj.label(), always, func() (string, []byte) {
+	r.step("RWMutex.RUnlock", "runlock", nil, c.obj, "read-unlock "+c.obj.label(), always, func() (string, []byte) {
 		if c.readers == 0 {
 			r.cur0().panicMsg = "RUnlock of unlocked RWMutex " + c.obj.label()
 			return "read-unlock " + c.obj.label() + " with no readers", []byte{2}
@@ -208,7 +210,8 @@ func NewWaitGroup(name string) *WaitGroup {
 func (w *WaitGroup) core(r *run) *wgCore {
 	if w.c == nil || w.c.run != r {
 		c := &wgCore{run: r}
-		c.obj = r.register("waitgroup", w.name, func(e *encoder) { e.int(int64(c.n)) }, func() string { return fmt.Sprint(c.n) })
+		c.obj = r.register("waitgroup", w.name, func(e *encoder) { e.int(int64(c.n)) }, func() string { return fmt.Sprint(c.n) },
+			func(*recorder) string { return fmt.Sprint(c.n) })
 		w.c = c
 	}
 	return w.c
@@ -218,10 +221,11 @@ func (w *WaitGroup) core(r *run) *wgCore {
 func (w *WaitGroup) Add(delta int) {
 	r := current("WaitGroup.Add")
 	c := w.core(r)
-	r.step("WaitGroup.Add", c.obj, fmt.Sprintf("add %d to %s", delta, c.obj.label()), always, func() (string, []byte) {
+	r.step("WaitGroup.Add", "wgadd", []any{delta}, c.obj, fmt.Sprintf("add %d to %s", delta, c.obj.label()), always, func() (string, []byte) {
 		c.n += delta
 		if c.n < 0 {
 			r.cur0().panicMsg = "negative WaitGroup counter on " + c.obj.label()
+			return c.run.say("%s.Add(%d) = %d", c.obj.label(), delta, c.n), []byte{2}
 		}
 		return c.run.say("%s.Add(%d) = %d", c.obj.label(), delta, c.n), nil
 	})
@@ -231,10 +235,11 @@ func (w *WaitGroup) Add(delta int) {
 func (w *WaitGroup) Done() {
 	r := current("WaitGroup.Done")
 	c := w.core(r)
-	r.step("WaitGroup.Done", c.obj, "done on "+c.obj.label(), always, func() (string, []byte) {
+	r.step("WaitGroup.Done", "wgadd", []any{-1}, c.obj, "done on "+c.obj.label(), always, func() (string, []byte) {
 		c.n--
 		if c.n < 0 {
 			r.cur0().panicMsg = "negative WaitGroup counter on " + c.obj.label()
+			return c.run.say("%s.Done() = %d", c.obj.label(), c.n), []byte{2}
 		}
 		return c.run.say("%s.Done() = %d", c.obj.label(), c.n), nil
 	})
@@ -244,7 +249,7 @@ func (w *WaitGroup) Done() {
 func (w *WaitGroup) Wait() {
 	r := current("WaitGroup.Wait")
 	c := w.core(r)
-	r.step("WaitGroup.Wait", c.obj, "wait for "+c.obj.label(), func() bool { return c.n == 0 }, func() (string, []byte) {
+	r.step("WaitGroup.Wait", "wgwait", nil, c.obj, "wait for "+c.obj.label(), func() bool { return c.n == 0 }, func() (string, []byte) {
 		return c.obj.label() + ".Wait() returns", nil
 	})
 }
@@ -292,6 +297,8 @@ func (o *Once) core(r *run) *onceCore {
 				return "running"
 			}
 			return "not run"
+		}, func(*recorder) string {
+			return fmt.Sprintf("[done |-> %s, running |-> %s]", tlaBool(c.done), tlaBool(c.running))
 		})
 		o.c = c
 	}
@@ -304,7 +311,7 @@ func (o *Once) Do(f func()) {
 	r := current("Once.Do")
 	c := o.core(r)
 	var mine bool
-	if !r.step("Once.Do", c.obj, "enter "+c.obj.label(), func() bool { return !c.running }, func() (string, []byte) {
+	if !r.step("Once.Do", "onceenter", nil, c.obj, "enter "+c.obj.label(), func() bool { return !c.running }, func() (string, []byte) {
 		if c.done {
 			return c.obj.label() + ".Do: already done", []byte{0}
 		}
@@ -313,7 +320,7 @@ func (o *Once) Do(f func()) {
 	}) || !mine {
 		return
 	}
-	defer r.step("Once.Do", c.obj, "finish "+c.obj.label(), always, func() (string, []byte) {
+	defer r.step("Once.Do", "oncefinish", nil, c.obj, "finish "+c.obj.label(), always, func() (string, []byte) {
 		c.running, c.done = false, true
 		return c.obj.label() + ".Do: finished", nil
 	})

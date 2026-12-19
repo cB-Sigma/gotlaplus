@@ -1,7 +1,9 @@
 package tla
 
 import (
+	"fmt"
 	"sort"
+	"strings"
 )
 
 // Locker is what a Cond waits with: a Mutex, or either side of an RWMutex.
@@ -60,7 +62,18 @@ func (cv *Cond) core(r *run) *condCore {
 				names[i] = p.name
 			}
 			sort.Strings(names)
-			return c.run.say("waiting: %v", names)
+			return fmt.Sprintf("waiting: %v", names)
+		}, func(rec *recorder) string {
+			var waiting, woken []string
+			for _, p := range c.waiting {
+				waiting = append(waiting, rec.quote(p.id))
+			}
+			for p := range c.woken {
+				woken = append(woken, rec.quote(p.id))
+			}
+			sort.Strings(waiting)
+			sort.Strings(woken)
+			return fmt.Sprintf("[waiting |-> {%s}, woken |-> {%s}]", strings.Join(waiting, ", "), strings.Join(woken, ", "))
 		})
 		cv.c = c
 	}
@@ -80,7 +93,7 @@ func (cv *Cond) Wait() {
 	// after Wait has begun cannot be missed. Enqueue first, then unlock, with
 	// the enqueue step carrying the atomicity.
 	var me *proc
-	if !r.step("Cond.Wait", c.obj, "wait on "+label, always, func() (string, []byte) {
+	if !r.step("Cond.Wait", "condjoin", nil, c.obj, "wait on "+label, always, func() (string, []byte) {
 		me = r.cur0()
 		c.waiting = append(c.waiting, me)
 		return "wait on " + label + ": join the waiters", nil
@@ -88,7 +101,7 @@ func (cv *Cond) Wait() {
 		return
 	}
 	cv.L.Unlock()
-	if !r.step("Cond.Wait", c.obj, "be woken on "+label, func() bool { return c.woken[me] }, func() (string, []byte) {
+	if !r.step("Cond.Wait", "condwoken", nil, c.obj, "be woken on "+label, func() bool { return c.woken[me] }, func() (string, []byte) {
 		delete(c.woken, me)
 		return "woken on " + label, nil
 	}) {
@@ -120,7 +133,18 @@ func (cv *Cond) Signal() {
 		return idx
 	}
 	r.do("Cond.Signal", &op{at: r.here(), alts: []alt{{
-		obj: c.obj, verb: "signal " + label, ready: always,
+		obj: c.obj, verb: "signal " + label, ready: always, tk: "signal",
+		variantOf: func(target string) int {
+			for k, i := range ordered() {
+				if c.waiting[i].id == target {
+					return k
+				}
+			}
+			if target == "-" && len(c.waiting) == 0 {
+				return 0
+			}
+			return -1
+		},
 		variants: func() int { return len(c.waiting) },
 		fireN: func(k int) (string, []byte) {
 			if len(c.waiting) == 0 {
@@ -136,7 +160,7 @@ func (cv *Cond) Signal() {
 func (cv *Cond) Broadcast() {
 	r := current("Cond.Broadcast")
 	c := cv.core(r)
-	r.step("Cond.Broadcast", c.obj, "broadcast "+c.obj.label(), always, func() (string, []byte) {
+	r.step("Cond.Broadcast", "broadcast", nil, c.obj, "broadcast "+c.obj.label(), always, func() (string, []byte) {
 		n := len(c.waiting)
 		for len(c.waiting) > 0 {
 			c.wake(0)

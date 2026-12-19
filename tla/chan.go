@@ -1,6 +1,7 @@
 package tla
 
 import (
+	"fmt"
 	"iter"
 	"strings"
 )
@@ -56,7 +57,14 @@ func (ch *Chan[T]) core(r *run) *chanCore {
 				s += " closed"
 			}
 			return s
+		}, func(rec *recorder) string {
+			parts := make([]string, len(c.buf))
+			for i, v := range c.buf {
+				parts[i] = rec.quote(rec.atom(v))
+			}
+			return fmt.Sprintf("[buf |-> <<%s>>, closed |-> %s]", strings.Join(parts, ", "), tlaBool(c.closed))
 		})
+		c.obj.cap = c.cap
 		ch.c = c
 	}
 	return ch.c
@@ -64,7 +72,7 @@ func (ch *Chan[T]) core(r *run) *chanCore {
 
 func (c *chanCore) sendAlt(v any) alt {
 	return alt{
-		obj: c.obj, verb: "send to " + c.obj.label(), send: c, sendVal: v,
+		obj: c.obj, verb: "send to " + c.obj.label(), send: c, sendVal: v, tk: "send", tv: []any{v},
 		// Only reached for buffered or closed channels; an open unbuffered
 		// send is matched with a receiver by the scheduler.
 		ready: func() bool { return c.closed || len(c.buf) < c.cap },
@@ -81,7 +89,7 @@ func (c *chanCore) sendAlt(v any) alt {
 
 func (c *chanCore) recvAlt(deliver func(v any, ok bool)) alt {
 	return alt{
-		obj: c.obj, verb: "receive from " + c.obj.label(), recv: c, deliver: deliver,
+		obj: c.obj, verb: "receive from " + c.obj.label(), recv: c, deliver: deliver, tk: "recv",
 		ready: func() bool { return len(c.buf) > 0 || c.closed },
 		fire: func() (string, []byte) {
 			if len(c.buf) > 0 {
@@ -122,7 +130,7 @@ func (ch *Chan[T]) Recv() (v T, ok bool) {
 func (ch *Chan[T]) Close() {
 	r := current("Chan.Close")
 	c := ch.core(r)
-	r.step("Chan.Close", c.obj, "close "+c.obj.label(), always, func() (string, []byte) {
+	r.step("Chan.Close", "close", nil, c.obj, "close "+c.obj.label(), always, func() (string, []byte) {
 		if c.closed {
 			r.cur0().panicMsg = "close of closed channel " + c.obj.label()
 			return "close " + c.obj.label() + " again", []byte{2}
@@ -142,7 +150,7 @@ func (ch *Chan[T]) Len() int {
 		return len(c.buf)
 	}
 	var n int
-	r.step("Chan.Len", c.obj, "len "+c.obj.label(), always, func() (string, []byte) {
+	r.step("Chan.Len", "len", nil, c.obj, "len "+c.obj.label(), always, func() (string, []byte) {
 		n = len(c.buf)
 		return c.run.say("len %s = %d", c.obj.label(), n), encodeOne(n)
 	})
@@ -210,7 +218,7 @@ func (ch *Chan[T]) OnSend(v T, then func()) Case {
 func Default(then func()) Case {
 	return Case{
 		build: func(r *run) alt {
-			return alt{verb: "select default", def: true, fire: func() (string, []byte) { return "select: default", nil }}
+			return alt{verb: "select default", def: true, tk: "default", fire: func() (string, []byte) { return "select: default", nil }}
 		},
 		body: func() {
 			if then != nil {

@@ -44,6 +44,14 @@ func (c *config) explore(model func()) *Result {
 	return c.supervise(func(res *Result) {
 		seen := make(map[digest]struct{})
 		queue := []*node{{}}
+		var first *failure
+		var firstPrefix []pick
+		defer func() {
+			if first != nil && res.Err == nil {
+				res.Complete = false
+				res.Violation = c.violation(model, firstPrefix, first)
+			}
+		}()
 		for len(queue) > 0 {
 			n := queue[0]
 			queue[0] = nil
@@ -63,9 +71,20 @@ func (c *config) explore(model func()) *Result {
 				fail = &failure{kind: Deadlock}
 			}
 			if fail != nil {
-				res.States++
-				res.Violation = c.violation(model, prefix, fail)
-				return
+				if c.rec == nil {
+					res.States++
+					res.Violation = c.violation(model, prefix, fail)
+					return
+				}
+				// Exporting: keep going so that every goroutine's behaviour is
+				// recorded, but remember the first (shortest) violation.
+				if first == nil {
+					first, firstPrefix = fail, prefix
+				}
+				if out.fail != nil {
+					res.States++
+					continue // a failed execution is not a state to expand
+				}
 			}
 			if _, dup := seen[out.fp]; dup {
 				continue
@@ -102,7 +121,7 @@ func (c *config) violation(model func(), prefix []pick, fail *failure) *Violatio
 		Message: fail.msg,
 		Stack:   fail.stack,
 		Trace:   out.steps,
-		Replay:  formatToken(prefix),
+		Replay:  formatToken(out.indices),
 		Blocked: out.blocked,
 	}
 	// The search runs without capturing call sites; the recorded execution

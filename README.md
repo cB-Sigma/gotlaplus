@@ -10,7 +10,8 @@ trace you can replay. It runs inside `go test` and needs nothing but Go.
 go get github.com/cB-Sigma/gotlaplus
 ```
 
-Requires Go 1.23 or later. No Java, no TLC, no separate tool to install.
+Requires Go 1.23 or later. No Java, no TLC, no separate tool to install
+(TLC is available as an optional second engine, see below).
 
 ## A bug in ten lines
 
@@ -148,6 +149,57 @@ give a sense of scale rather than as a benchmark:
 | bounded queue, 1 producer, 2 consumers, `Signal` (deadlock found) | 1,257 | 105 ms |
 | bounded queue, 1 producer, 2 consumers, `Broadcast` (passes) | 1,871 | 149 ms |
 
+## Checking with TLC
+
+The native engine is the default. If you want a second opinion from TLC, the
+model checker that has been checking TLA+ specifications since 1999, it is
+one switch:
+
+```go
+tla.Check(t, model, tla.WithTLC())    // verdict comes from TLC
+tla.Check(t, model, tla.CrossCheck()) // run both, fail if they disagree
+```
+
+or, without touching the tests:
+
+```sh
+GOTLA_BACKEND=both go test ./...
+```
+
+This mode needs Java and `tla2tools.jar`. Point `GOTLA_TLA2TOOLS` at a jar you
+have, or set `GOTLA_TLC_DOWNLOAD=1` to fetch the pinned TLA+ tools 1.8.0
+release (checksum-verified) into your cache directory. Nothing is downloaded
+unless you ask.
+
+A counterexample found by TLC is mapped back to Go and printed in exactly the
+same format as a native one, with a replay token that runs it natively.
+`tla.ExportTo(dir)` keeps the generated `.tla` and `.cfg`; `tla.Export`
+returns them without running TLC.
+
+**What TLC checks, precisely.** A running Go closure cannot be turned into
+TLA+ text, so gotlaplus does this instead: it runs the model natively and
+records, for each goroutine, which operation it performs next after every
+sequence of results it can observe. The generated module contains those
+recordings as tables, plus hand-written TLA+ definitions of what each
+primitive does (channels, mutexes, select, wait groups, condition variables
+and so on). TLC then explores the interleavings from those definitions on its
+own.
+
+So TLC independently re-derives the things a model checker can get wrong:
+which operations are enabled, every interleaving, the meaning of each
+primitive, deadlock, and the reachable state space. If it ever reaches a point
+the native engine did not record, the check fails as a disagreement. What TLC
+does not re-derive is the behaviour of your goroutine bodies and the truth of
+your invariants on a given state: those are Go code, they are executed, and
+their results are recorded. The generated module is therefore a faithful but
+table-driven spec, not an idiomatic hand-written one.
+
+The [conformance suite](conformance) runs 36 models (the examples and one or
+more models per primitive) under both engines in CI and requires the same
+verdict, the same shortest-counterexample length, and for passing models the
+same number of distinct states. A companion test breaks the TLA+ semantics in
+five ways and requires each to be reported as a disagreement.
+
 ## How it works
 
 Each model goroutine is a real goroutine, but only one runs at a time. Every
@@ -186,6 +238,11 @@ Things to know:
   larger ones can take minutes. Keep models small.
 - **Safety only, for now.** Invariants, assertions and deadlock are checked.
   Liveness ("eventually", "leads to", fairness) is not implemented.
+- **TLC mode has two extra requirements.** The native search must complete
+  within its bounds, and objects must be created in an order that does not
+  depend on the schedule; in practice, create them with their constructors
+  (`tla.NewMutex`, ...) before starting goroutines. A model that breaks either
+  rule still checks natively and is refused for TLC with an explanation.
 - **One check at a time per process.** Tests using `t.Parallel` still work but
   their checks run one after another.
 - **Not covered yet:** `context`, timers and `time.After` (model a timeout
@@ -194,11 +251,9 @@ Things to know:
 
 ## Roadmap
 
-- **TLC as a selectable backend.** Run the same model through TLC with one
-  switch, map TLC's counterexample back into the Go trace, and cross-check the
-  two engines. This is where the name comes from and it is next; nothing of it
-  is in the repository yet.
-- Liveness and fairness.
+- Liveness and fairness ("eventually", "leads to"), natively and through TLC.
+- A source-level translator that emits idiomatic TLA+ for a subset of Go, in
+  addition to today's table-driven export.
 - Partial-order reduction and parallel search.
 - A `vet`-style analyzer for the modelling rules.
 

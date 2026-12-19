@@ -27,3 +27,21 @@ jobs:
         run: go test ./... -count=1
       - name: race
         run: go test ./... -count=1 -race
+
+  conformance:
+    # Runs every model under both the native engine and TLC and requires them
+    # to agree. This is the only job that needs Java.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: native engine vs TLC
+        run: go test ./conformance ./tla -count=1 -run 'EnginesAgree|TLC|CrossCheck|Export|Backend' -v
+        env:
+          GOTLA_TLC_DOWNLOAD: "1"

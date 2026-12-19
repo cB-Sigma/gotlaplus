@@ -35,7 +35,8 @@ func NewVar[T any](name string, initial T) *Var[T] {
 func (v *Var[T]) core(r *run) *varCore[T] {
 	if v.c == nil || v.c.run != r {
 		c := &varCore[T]{run: r, v: deepCopy(v.init)}
-		c.obj = r.register("var", v.name, func(e *encoder) { e.any(c.v) }, func() string { return show(c.v) })
+		c.obj = r.register("var", v.name, func(e *encoder) { e.any(c.v) }, func() string { return show(c.v) },
+			func(rec *recorder) string { return rec.quote(rec.atom(c.v)) })
 		v.c = c
 	}
 	return v.c
@@ -49,7 +50,7 @@ func (v *Var[T]) Load() T {
 		return deepCopy(c.v)
 	}
 	var out T
-	r.step("Var.Load", c.obj, "load "+c.obj.label(), always, func() (string, []byte) {
+	r.step("Var.Load", "load", nil, c.obj, "load "+c.obj.label(), always, func() (string, []byte) {
 		out = deepCopy(c.v)
 		return c.run.say("load %s = %s", c.obj.label(), lazy(out)), encodeOne(out)
 	})
@@ -61,7 +62,7 @@ func (v *Var[T]) Store(x T) {
 	r := current("Var.Store")
 	c := v.core(r)
 	x = deepCopy(x)
-	r.step("Var.Store", c.obj, "store "+c.obj.label(), always, func() (string, []byte) {
+	r.step("Var.Store", "store", []any{x}, c.obj, "store "+c.obj.label(), always, func() (string, []byte) {
 		c.v = x
 		return c.run.say("store %s = %s", c.obj.label(), lazy(x)), nil
 	})
@@ -73,8 +74,9 @@ func (v *Var[T]) Update(f func(T) T) T {
 	r := current("Var.Update")
 	c := v.core(r)
 	var out T
-	r.step("Var.Update", c.obj, "update "+c.obj.label(), always, func() (string, []byte) {
+	r.step("Var.Update", "update", nil, c.obj, "update "+c.obj.label(), always, func() (string, []byte) {
 		old := c.v
+		r.updOld = old
 		c.v = deepCopy(f(deepCopy(old)))
 		out = deepCopy(c.v)
 		return c.run.say("update %s: %s -> %s", c.obj.label(), lazy(old), lazy(out)), encodeOne(out)
@@ -90,7 +92,7 @@ func (v *Var[T]) CompareAndSwap(old, new T) bool {
 	new = deepCopy(new)
 	want := encodeOne(old)
 	var swapped bool
-	r.step("Var.CompareAndSwap", c.obj, "compare-and-swap "+c.obj.label(), always, func() (string, []byte) {
+	r.step("Var.CompareAndSwap", "cas", []any{old, new}, c.obj, "compare-and-swap "+c.obj.label(), always, func() (string, []byte) {
 		swapped = bytes.Equal(encodeOne(c.v), want)
 		if swapped {
 			c.v = new
