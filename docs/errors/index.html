@@ -55,7 +55,7 @@
   <main class="doc">
     <h1>When the checker says no</h1>
     <p class="lede">The checker refuses models it can&#39;t check correctly. These are the messages, what causes them, and what to do.</p>
-    <p>A model checker that quietly skips part of the state space is worse than none, because its passes can't be trusted. So gotlaplus has one rule for anything it can't handle: stop, and say why. None of the situations below produce a pass.</p>
+    <p>If a model checker silently skips part of the state space, its passes mean nothing. So when gotlaplus meets something it can't handle, it stops and reports it. None of the situations below produce a pass.</p>
 <p>These come back as <code>Result.Err</code>. Under <code>tla.Check</code> they fail the test with <code>tla: cannot check this model: ...</code>.</p>
 <h2 id="a-goroutine-the-checker-doesnt-control">A goroutine the checker doesn't control</h2>
 <pre><code>Var.Store at model_test.go:14 was called from a goroutine the checker does not control.

@@ -60,10 +60,10 @@
 <blockquote>
 <p>For the model you wrote, in every state reachable under any interleaving of its goroutines and any outcome of its <code>tla.Choose</code> calls, no invariant is false, no assertion fails, nothing panics, and (unless you turned it off) there is no deadlock.</p>
 </blockquote>
-<p>That is an exhaustive statement, not a statistical one. It is also a statement about the model and nothing else.</p>
+<p>Every reachable state was visited; nothing was sampled. But the statement is about the model and nothing else.</p>
 <h2 id="what-it-doesnt-say">What it doesn't say</h2>
-<p><strong>It says nothing about code the model doesn't contain.</strong> The model is a simplified picture of your system. If the real code has a path the model leaves out, the checker never saw it. Keeping the model honest is your side of the bargain.</p>
-<p><strong>It only holds for the size you checked.</strong> A pass with 2 participants is not a proof for 5. In practice most concurrency bugs show up at small sizes, which is why this is useful at all, but it is an empirical observation and not a theorem.</p>
+<p><strong>It says nothing about code the model doesn't contain.</strong> The model is a simplified picture of your system. If the real code has a path the model leaves out, the checker never saw it. Whether the model matches the code is up to you.</p>
+<p><strong>It only holds for the size you checked.</strong> A pass with 2 participants is not a proof for 5. Most concurrency bugs do show up at small sizes, but that is experience, not a guarantee.</p>
 <p><strong>It covers safety, not liveness.</strong> &quot;Nothing bad happens&quot; is checked. &quot;Something good eventually happens&quot; is not, except in the form of deadlock.</p>
 <p><strong>It assumes sequentially consistent memory.</strong> Each <code>tla</code> operation is atomic and immediately visible to every goroutine. That matches properly synchronised Go. It doesn't model what the Go memory model permits for racy code, so use the race detector for that.</p>
 <h2 id="practical-limits">Practical limits</h2>
@@ -78,14 +78,14 @@
 <li>Spurious wakeups from <code>Cond.Wait</code>. Go's <code>sync.Cond</code> doesn't have them either.</li>
 </ul>
 <h2 id="how-much-to-trust-the-checker-itself">How much to trust the checker itself</h2>
-<p>A fair question for any verification tool. What there is:</p>
+<p>What backs it up:</p>
 <ul>
 <li>A test suite for each primitive, including the cases that must be rejected.</li>
 <li>The <a href="https://github.com/cB-Sigma/gotlaplus/tree/main/conformance">conformance suite</a>: 36 models checked by both the native engine and TLC, which must agree on the verdict, the shortest counterexample length and the number of distinct states.</li>
 <li>A mutation test that deliberately breaks the TLA+ semantics in five different ways and requires every one to show up as a disagreement, so the cross-check is known to be able to fail.</li>
 <li>Runtime checks that the model is deterministic and that goroutines aren't reading hidden state, on every search.</li>
 </ul>
-<p>What there isn't: a formal proof of the engine, or years of production use. It is a young project. If you find a model where it gives a wrong answer, that is the most valuable bug report there is.</p>
+<p>There is no formal proof of the engine and it hasn't had years of use. If you find a model where it gives a wrong answer, please report it.</p>
 
     <nav class="pager">
       <a class="prev" href="../errors/"><small>Previous</small>Errors</a>

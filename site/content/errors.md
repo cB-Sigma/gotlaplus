@@ -4,7 +4,7 @@ summary: The checker refuses models it can't check correctly. These are the mess
 section: Reference
 order: 10
 ---
-A model checker that quietly skips part of the state space is worse than none, because its passes can't be trusted. So gotlaplus has one rule for anything it can't handle: stop, and say why. None of the situations below produce a pass.
+If a model checker silently skips part of the state space, its passes mean nothing. So when gotlaplus meets something it can't handle, it stops and reports it. None of the situations below produce a pass.
 
 These come back as `Result.Err`. Under `tla.Check` they fail the test with `tla: cannot check this model: ...`.
 

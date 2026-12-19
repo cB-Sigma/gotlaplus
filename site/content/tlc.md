@@ -45,11 +45,9 @@ The same thing as from the native engine. A counterexample found by TLC is trans
 - the length of the shortest counterexample,
 - for a passing model, the number of distinct states.
 
-This is mainly a check on gotlaplus itself. Two independently built engines arriving at the same state count is good evidence that neither is skipping or inventing states. The project's [conformance suite](https://github.com/cB-Sigma/gotlaplus/tree/main/conformance) does this for 36 models on every commit.
+This is mainly a check on gotlaplus itself. If two independently built engines arrive at the same state count, it is unlikely that either is skipping or inventing states. The project's [conformance suite](https://github.com/cB-Sigma/gotlaplus/tree/main/conformance) does this for 36 models on every commit.
 
 ## What TLC does and doesn't verify
-
-It is worth being exact about this, because "we ran TLC" can mean more than one thing.
 
 A Go closure can't be turned into TLA+ text in general. So the export works like this. gotlaplus runs the model natively and records, for every goroutine, which operation it performs next after each sequence of results it could observe. Those recordings go into the generated module as tables. The rest of the module is a fixed, hand-written TLA+ definition of what each primitive means: when a `lock` is enabled, what a buffered `send` does to the channel, how an unbuffered send pairs with a receive, which waiter a `Signal` may wake, and so on.
 

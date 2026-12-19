@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>gotlaplus: a model checker for Go</title>
-<meta name="description" content="A model checker for Go. Write a small concurrent model in Go, run it under go test, and get the shortest interleaving that breaks it.">
+<meta name="description" content="A model checker for Go. Write the concurrent part of your design as a Go test and get the shortest goroutine ordering that deadlocks or breaks an invariant.">
 <link rel="stylesheet" href="./style.css">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c2410c'/%3E%3Cpath d='M9 22V10h14M16 10v12' stroke='%23fff' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
 </head>
@@ -21,8 +21,9 @@
 
 <main class="home">
 <section class="hero">
-  <h1>Find the interleaving<br>that <em>breaks</em> your design.</h1>
-  <p>gotlaplus is a model checker for Go. You write a small concurrent model with goroutines, channels and mutexes, and <code>go test</code> runs it under every possible schedule. If one of them breaks an invariant or deadlocks, you get the shortest such schedule, step by step.</p>
+  <p class="kicker">gotlaplus</p>
+  <h1>A model checker for Go</h1>
+  <p>Write the concurrent part of your design as a Go test. gotlaplus runs it under every ordering of its goroutines and prints the shortest one that deadlocks or breaks an invariant.</p>
   <div class="cta">
     <code class="install">go get github.com/cB-Sigma/gotlaplus</code>
     <a class="btn" href="getting-started/">Get started</a>
@@ -47,18 +48,45 @@
     </div>
   </div>
 </section>
-<p class="note">This is the real output for this test, with the source locations left out. It is the shortest schedule that loses an update: 10 steps, found after exploring 38 states. Step through it with the buttons or the arrow keys.</p>
-<h2 id="why-this-exists">Why this exists</h2>
-<p>Concurrency bugs live in orderings nobody thought to try. Tests run one ordering, the race detector checks the ones that happened to occur, and review catches what the reviewer can hold in their head. A model checker tries all of them.</p>
-<p>TLA+ has done this for decades and is very good at it, but it means learning a new language and keeping a separate spec in step with the code. gotlaplus takes the same idea and keeps you in Go: the model is a Go function, the properties are Go functions, and a failure is a failing test.</p>
-<div class="grid">
-<div class="card"><h3>Just Go</h3><p>No Java, no separate tool, no dependencies. <code>tla.Mutex</code> where you'd write <code>sync.Mutex</code>, <code>tla.NewChan</code> where you'd write <code>make(chan T)</code>.</p></div>
-<div class="card"><h3>Shortest counterexample</h3><p>The search is breadth-first, so the trace you get is the shortest one there is, with the file and line of every step.</p></div>
-<div class="card"><h3>Replayable</h3><p>Every failure comes with a token that reruns exactly that schedule. Pin it as a regression test, or step through it in a debugger.</p></div>
-<div class="card"><h3>Cross-checked against TLC</h3><p>One option exports the model to TLA+ and has TLC check it too. CI requires both engines to agree on 36 models.</p></div>
-<div class="card"><h3>Loud about what it can't do</h3><p>A stray <code>go</code> statement, a hidden shared variable, a search that hit its bound: each is an error with an explanation, never a quiet pass.</p></div>
-<div class="card"><h3>Lives in go test</h3><p>Models are ordinary tests. They run in CI next to everything else and fail the build the same way.</p></div>
-</div>
+<p class="note">Real output for this test, minus the file and line columns. Use the buttons or the arrow keys to step through it.</p>
+<h2 id="why">Why</h2>
+<p>Tests exercise one ordering of your goroutines. The race detector looks at the orderings that happened to occur. A model checker goes through all of them, which is how you find the bug that needs four things to happen in exactly the wrong order.</p>
+<p>TLA+ is the usual tool for this. It works well, but the spec is written in another language and lives apart from the code. Here the model is a Go function and a failure is a failing test.</p>
+<h2 id="whats-in-it">What's in it</h2>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Primitives</td>
+<td><code>tla.Mutex</code>, <code>tla.RWMutex</code>, <code>tla.WaitGroup</code>, <code>tla.Once</code>, <code>tla.Cond</code>, channels, <code>select</code>, shared variables. They behave like the ones in <code>sync</code>.</td>
+</tr>
+<tr>
+<td>Traces</td>
+<td>The search is breadth-first, so you get the shortest failing schedule, with the file and line of each step.</td>
+</tr>
+<tr>
+<td>Replay</td>
+<td>Each failure prints a token that reruns that exact schedule. You can pin it as a regression test or step through it in a debugger.</td>
+</tr>
+<tr>
+<td>TLC</td>
+<td>One option exports the model to TLA+ and runs TLC on it as a second engine. CI checks that the two agree on 36 models.</td>
+</tr>
+<tr>
+<td>Errors</td>
+<td>Things the checker can't handle correctly (a plain <code>go</code> statement, a variable shared behind its back, a search that ran out of budget) are reported as errors. They never count as a pass.</td>
+</tr>
+<tr>
+<td>Dependencies</td>
+<td>None. Java is only needed if you use TLC.</td>
+</tr>
+</tbody>
+</table>
 <h2 id="what-it-checks">What it checks</h2>
 <ul>
 <li><strong>Invariants</strong> you register with <code>tla.Invariant</code>, in every reachable state.</li>
@@ -66,7 +94,7 @@
 <li><strong>Deadlock</strong>: some goroutine is not finished and nothing can run.</li>
 <li><strong>Panics</strong>: send on a closed channel, unlocking an unlocked mutex, a negative <code>WaitGroup</code>, or any panic in your own model code.</li>
 </ul>
-<p>Liveness (&quot;this eventually happens&quot;) is not checked yet. <a href="limits/">What a pass means</a> is honest about the rest.</p>
+<p>Liveness (&quot;this eventually happens&quot;) is not checked yet. <a href="limits/">What a pass means</a> lists the other limits.</p>
 <h2 id="examples">Examples</h2>
 <div class="grid">
 <a class="card" href="examples/#lost-update"><h3>lostupdate</h3><p>The classic unsynchronised read-modify-write. Fails in 10 steps.</p></a>

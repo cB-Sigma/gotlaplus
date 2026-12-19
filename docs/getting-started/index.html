@@ -57,7 +57,7 @@
     <p class="lede">Install the package, write a first model, break it, fix it.</p>
     <h2 id="install">Install</h2>
 <pre class="chroma"><code><span class="line"><span class="cl">go get github.com/cB-Sigma/gotlaplus
-</span></span></code></pre><p>You need Go 1.23 or newer. That's the whole setup: the checker is a library, and it has no dependencies of its own.</p>
+</span></span></code></pre><p>You need Go 1.23 or newer. The checker is a library with no dependencies.</p>
 <h2 id="a-first-model">A first model</h2>
 <p>A model is a function. Inside it you use the <code>tla</code> package's versions of Go's concurrency primitives, so the checker can see every operation and decide what runs next.</p>
 <p>Here are two goroutines incrementing a counter without a lock:</p>
@@ -124,7 +124,7 @@
 </span></span><span class="line"><span class="cl">	<span class="nx">count</span><span class="p">.</span><span class="nf">Store</span><span class="p">(</span><span class="nx">v</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span>
 </span></span><span class="line"><span class="cl">	<span class="nx">mu</span><span class="p">.</span><span class="nf">Unlock</span><span class="p">()</span>
 </span></span><span class="line"><span class="cl"><span class="p">})</span>
-</span></span></code></pre><p>The test passes. This time a pass means something specific: the checker visited all 42 reachable states of the model and none of them broke the assertion or deadlocked.</p>
+</span></span></code></pre><p>The test passes. The checker visited all 42 states this model can reach, and none of them failed the assertion or deadlocked.</p>
 <h2 id="checking-and-running">Checking and running</h2>
 <p>There are two ways to run a model.</p>
 <p><code>tla.Check(t, model)</code> is for tests that should pass. It fails <code>t</code> with the trace if a property breaks, if the search couldn't finish within its bounds, or if the model itself is malformed.</p>
@@ -136,7 +136,7 @@
 </span></span><span class="line"><span class="cl">	<span class="p">}</span>
 </span></span><span class="line"><span class="cl"><span class="p">}</span>
 </span></span></code></pre><h2 id="keep-models-small">Keep models small</h2>
-<p>The number of interleavings grows very quickly with the number of goroutines and steps. The useful trick, the same one TLA+ users rely on, is that most design bugs show up in tiny configurations: two or three goroutines, a queue of capacity one, a couple of messages. Start there. If the small model passes, grow it one notch and see whether it still does.</p>
+<p>The number of interleavings grows very quickly with the number of goroutines and steps. Most design bugs already show up in tiny configurations: two or three goroutines, a queue of capacity one, a couple of messages. Start there, and make the model bigger only once the small one passes.</p>
 <p>Next: <a href="../writing-models/">the primitives you can use in a model</a>.</p>
 
     <nav class="pager">

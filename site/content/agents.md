@@ -4,7 +4,7 @@ summary: Writing the model is the part that takes thought. A coding agent can dr
 section: Guide
 order: 7
 ---
-Model checking splits into two jobs. One is deciding what to model and which properties matter, and writing that down. The other is exploring the state space, which is mechanical and which the checker does. Coding agents are fairly good at the first job when they have the documentation in front of them, and they can't fake the second: either the checker finds a schedule or it doesn't.
+Deciding what to model and which properties matter is the slow part of model checking. A coding agent can draft that if it has the documentation, and the checker then runs the search, so a claimed bug comes with a schedule you can replay.
 
 ## A prompt to start from
 
@@ -18,8 +18,6 @@ you change any code.
 [`llms.txt`](../llms.txt) is this whole site as one plain-text file.
 
 ## What to ask for
-
-A few habits make the results much more useful.
 
 **Ask for a model, not a port.** The agent should pick one concurrent mechanism (a worker pool's shutdown, a cache's invalidation, a connection's close path) and model its goroutines, locks and channels. Business logic that doesn't affect ordering should be left out. A model that mirrors the whole program will be too big to check.
 

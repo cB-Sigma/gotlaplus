@@ -55,11 +55,11 @@
   <main class="doc">
     <h1>Examples</h1>
     <p class="lede">Four small models, each with a broken variant and a fixed one. All of them live in the repository and run with go test ./examples/...</p>
-    <p>Each example is a package under <a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples"><code>examples/</code></a>. The tests assert that the broken variant fails in the expected way and that the fixed one passes, so the examples can't quietly rot.</p>
+    <p>Each example is a package under <a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples"><code>examples/</code></a>. Its tests check that the broken variant fails in the expected way and that the fixed one passes.</p>
 <h2 id="lost-update">Lost update</h2>
 <p><a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/lostupdate"><code>examples/lostupdate</code></a></p>
 <p>Two goroutines do <code>v := count.Load(); count.Store(v + 1)</code>. The checker finds the schedule where both read before either writes. Holding a mutex across the two operations, or using <code>count.Update</code>, makes it pass.</p>
-<p>This is the model from <a href="../getting-started/">Getting started</a>. It is also a reasonable template: a few <code>tla</code> objects, a few goroutines, one assertion at the end.</p>
+<p>This is the model from <a href="../getting-started/">Getting started</a>.</p>
 <h2 id="bounded-queue">Bounded queue</h2>
 <p><a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/boundedqueue"><code>examples/boundedqueue</code></a></p>
 <p>A blocking queue built from a mutex and one condition variable that both producers and consumers wait on:</p>
@@ -82,7 +82,7 @@ shortest schedule: 34 steps (1257 states explored)
   g1 is blocked at boundedqueue.go:38: be woken on changed
   g3 is blocked at boundedqueue.go:48: be woken on changed
 </code></pre>
-<p>Thirty-four steps is not something you find by staring at the code, and a stress test may run for a long time before it happens to hit it. Switching to <code>Broadcast</code> passes: 1,871 states, none stuck.</p>
+<p>A 34-step schedule is hard to find by reading the code, and a stress test can run for a long time before it happens to hit it. With <code>Broadcast</code> the model passes: 1,871 states, none stuck.</p>
 <h2 id="dining-philosophers">Dining philosophers</h2>
 <p><a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/philosophers"><code>examples/philosophers</code></a></p>
 <p>Each philosopher locks the fork on the left, then the one on the right. Six steps in, each of the three holds one fork and waits for the next:</p>
@@ -99,7 +99,7 @@ shortest schedule: 34 steps (1257 states explored)
 <p>A coordinator collects votes from participants over channels. If everyone votes yes, it tells them all to commit; otherwise to abort. <code>tla.Choose(true, false)</code> makes each participant's vote a free choice, so every combination of votes is covered.</p>
 <p>The property is atomicity, as an <a href="../properties/#invariants">invariant</a>: no participant has committed while another has aborted.</p>
 <p>The broken variant has an impatient participant. After voting yes it checks for the decision with a <code>select</code> that has a default case, and if nothing has arrived it aborts on its own. The <a href="../traces/#anatomy-of-a-trace">trace</a> shows the result: the coordinator has two yes votes and commits the other participant.</p>
-<p>The lesson is the one two-phase commit is known for. After voting yes, a participant has given up the right to decide alone. It has to wait.</p>
+<p>Once a participant has voted yes it can no longer decide alone. It has to wait for the coordinator, and the fixed variant does.</p>
 <h2 id="sizes-and-times">Sizes and times</h2>
 <p>Measured once each on one machine (Intel Xeon 2.1 GHz, Go 1.24). These are here to give a feel for scale, not as a benchmark.</p>
 <table>

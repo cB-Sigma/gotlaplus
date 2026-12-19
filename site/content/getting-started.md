@@ -9,7 +9,7 @@ order: 1
 go get github.com/cB-Sigma/gotlaplus
 ```
 
-You need Go 1.23 or newer. That's the whole setup: the checker is a library, and it has no dependencies of its own.
+You need Go 1.23 or newer. The checker is a library with no dependencies.
 
 ## A first model
 
@@ -95,7 +95,7 @@ wg.Go(func() {
 })
 ```
 
-The test passes. This time a pass means something specific: the checker visited all 42 reachable states of the model and none of them broke the assertion or deadlocked.
+The test passes. The checker visited all 42 states this model can reach, and none of them failed the assertion or deadlocked.
 
 ## Checking and running
 
@@ -116,6 +116,6 @@ func TestNaiveTableDeadlocks(t *testing.T) {
 
 ## Keep models small
 
-The number of interleavings grows very quickly with the number of goroutines and steps. The useful trick, the same one TLA+ users rely on, is that most design bugs show up in tiny configurations: two or three goroutines, a queue of capacity one, a couple of messages. Start there. If the small model passes, grow it one notch and see whether it still does.
+The number of interleavings grows very quickly with the number of goroutines and steps. Most design bugs already show up in tiny configurations: two or three goroutines, a queue of capacity one, a couple of messages. Start there, and make the model bigger only once the small one passes.
 
 Next: [the primitives you can use in a model](../writing-models/).

@@ -7,20 +7,22 @@
 
 # gotlaplus
 
-## Why this exists
+## Why
 
-Concurrency bugs live in orderings nobody thought to try. Tests run one ordering, the race detector checks the ones that happened to occur, and review catches what the reviewer can hold in their head. A model checker tries all of them.
+Tests exercise one ordering of your goroutines. The race detector looks at the orderings that happened to occur. A model checker goes through all of them, which is how you find the bug that needs four things to happen in exactly the wrong order.
 
-TLA+ has done this for decades and is very good at it, but it means learning a new language and keeping a separate spec in step with the code. gotlaplus takes the same idea and keeps you in Go: the model is a Go function, the properties are Go functions, and a failure is a failing test.
+TLA+ is the usual tool for this. It works well, but the spec is written in another language and lives apart from the code. Here the model is a Go function and a failure is a failing test.
 
-<div class="grid">
-<div class="card"><h3>Just Go</h3><p>No Java, no separate tool, no dependencies. <code>tla.Mutex</code> where you'd write <code>sync.Mutex</code>, <code>tla.NewChan</code> where you'd write <code>make(chan T)</code>.</p></div>
-<div class="card"><h3>Shortest counterexample</h3><p>The search is breadth-first, so the trace you get is the shortest one there is, with the file and line of every step.</p></div>
-<div class="card"><h3>Replayable</h3><p>Every failure comes with a token that reruns exactly that schedule. Pin it as a regression test, or step through it in a debugger.</p></div>
-<div class="card"><h3>Cross-checked against TLC</h3><p>One option exports the model to TLA+ and has TLC check it too. CI requires both engines to agree on 36 models.</p></div>
-<div class="card"><h3>Loud about what it can't do</h3><p>A stray <code>go</code> statement, a hidden shared variable, a search that hit its bound: each is an error with an explanation, never a quiet pass.</p></div>
-<div class="card"><h3>Lives in go test</h3><p>Models are ordinary tests. They run in CI next to everything else and fail the build the same way.</p></div>
-</div>
+## What's in it
+
+| | |
+| --- | --- |
+| Primitives | `tla.Mutex`, `tla.RWMutex`, `tla.WaitGroup`, `tla.Once`, `tla.Cond`, channels, `select`, shared variables. They behave like the ones in `sync`. |
+| Traces | The search is breadth-first, so you get the shortest failing schedule, with the file and line of each step. |
+| Replay | Each failure prints a token that reruns that exact schedule. You can pin it as a regression test or step through it in a debugger. |
+| TLC | One option exports the model to TLA+ and runs TLC on it as a second engine. CI checks that the two agree on 36 models. |
+| Errors | Things the checker can't handle correctly (a plain `go` statement, a variable shared behind its back, a search that ran out of budget) are reported as errors. They never count as a pass. |
+| Dependencies | None. Java is only needed if you use TLC. |
 
 ## What it checks
 
@@ -29,7 +31,7 @@ TLA+ has done this for decades and is very good at it, but it means learning a n
 - **Deadlock**: some goroutine is not finished and nothing can run.
 - **Panics**: send on a closed channel, unlocking an unlocked mutex, a negative `WaitGroup`, or any panic in your own model code.
 
-Liveness ("this eventually happens") is not checked yet. [What a pass means](limits/) is honest about the rest.
+Liveness ("this eventually happens") is not checked yet. [What a pass means](limits/) lists the other limits.
 
 ## Examples
 
@@ -50,7 +52,7 @@ Liveness ("this eventually happens") is not checked yet. [What a pass means](lim
 go get github.com/cB-Sigma/gotlaplus
 ```
 
-You need Go 1.23 or newer. That's the whole setup: the checker is a library, and it has no dependencies of its own.
+You need Go 1.23 or newer. The checker is a library with no dependencies.
 
 ## A first model
 
@@ -136,7 +138,7 @@ wg.Go(func() {
 })
 ```
 
-The test passes. This time a pass means something specific: the checker visited all 42 reachable states of the model and none of them broke the assertion or deadlocked.
+The test passes. The checker visited all 42 states this model can reach, and none of them failed the assertion or deadlocked.
 
 ## Checking and running
 
@@ -157,7 +159,7 @@ func TestNaiveTableDeadlocks(t *testing.T) {
 
 ## Keep models small
 
-The number of interleavings grows very quickly with the number of goroutines and steps. The useful trick, the same one TLA+ users rely on, is that most design bugs show up in tiny configurations: two or three goroutines, a queue of capacity one, a couple of messages. Start there. If the small model passes, grow it one notch and see whether it still does.
+The number of interleavings grows very quickly with the number of goroutines and steps. Most design bugs already show up in tiny configurations: two or three goroutines, a queue of capacity one, a couple of messages. Start there, and make the model bigger only once the small one passes.
 
 Next: [the primitives you can use in a model](../writing-models/).
 
@@ -460,7 +462,7 @@ if v := res.Violation; v != nil {
 
 # Examples
 
-Each example is a package under [`examples/`](https://github.com/cB-Sigma/gotlaplus/tree/main/examples). The tests assert that the broken variant fails in the expected way and that the fixed one passes, so the examples can't quietly rot.
+Each example is a package under [`examples/`](https://github.com/cB-Sigma/gotlaplus/tree/main/examples). Its tests check that the broken variant fails in the expected way and that the fixed one passes.
 
 ## Lost update
 
@@ -468,7 +470,7 @@ Each example is a package under [`examples/`](https://github.com/cB-Sigma/gotlap
 
 Two goroutines do `v := count.Load(); count.Store(v + 1)`. The checker finds the schedule where both read before either writes. Holding a mutex across the two operations, or using `count.Update`, makes it pass.
 
-This is the model from [Getting started](../getting-started/). It is also a reasonable template: a few `tla` objects, a few goroutines, one assertion at the end.
+This is the model from [Getting started](../getting-started/).
 
 ## Bounded queue
 
@@ -502,7 +504,7 @@ shortest schedule: 34 steps (1257 states explored)
   g3 is blocked at boundedqueue.go:48: be woken on changed
 ```
 
-Thirty-four steps is not something you find by staring at the code, and a stress test may run for a long time before it happens to hit it. Switching to `Broadcast` passes: 1,871 states, none stuck.
+A 34-step schedule is hard to find by reading the code, and a stress test can run for a long time before it happens to hit it. With `Broadcast` the model passes: 1,871 states, none stuck.
 
 ## Dining philosophers
 
@@ -531,7 +533,7 @@ The property is atomicity, as an [invariant](../properties/#invariants): no part
 
 The broken variant has an impatient participant. After voting yes it checks for the decision with a `select` that has a default case, and if nothing has arrived it aborts on its own. The [trace](../traces/#anatomy-of-a-trace) shows the result: the coordinator has two yes votes and commits the other participant.
 
-The lesson is the one two-phase commit is known for. After voting yes, a participant has given up the right to decide alone. It has to wait.
+Once a participant has voted yes it can no longer decide alone. It has to wait for the coordinator, and the fixed variant does.
 
 ## Sizes and times
 
@@ -549,7 +551,7 @@ Measured once each on one machine (Intel Xeon 2.1 GHz, Go 1.24). These are here 
 
 # Using it with a coding agent
 
-Model checking splits into two jobs. One is deciding what to model and which properties matter, and writing that down. The other is exploring the state space, which is mechanical and which the checker does. Coding agents are fairly good at the first job when they have the documentation in front of them, and they can't fake the second: either the checker finds a schedule or it doesn't.
+Deciding what to model and which properties matter is the slow part of model checking. A coding agent can draft that if it has the documentation, and the checker then runs the search, so a claimed bug comes with a schedule you can replay.
 
 ## A prompt to start from
 
@@ -563,8 +565,6 @@ you change any code.
 [`llms.txt`](../llms.txt) is this whole site as one plain-text file.
 
 ## What to ask for
-
-A few habits make the results much more useful.
 
 **Ask for a model, not a port.** The agent should pick one concurrent mechanism (a worker pool's shutdown, a cache's invalidation, a connection's close path) and model its goroutines, locks and channels. Business logic that doesn't affect ordering should be left out. A model that mirrors the whole program will be too big to check.
 
@@ -631,11 +631,9 @@ The same thing as from the native engine. A counterexample found by TLC is trans
 - the length of the shortest counterexample,
 - for a passing model, the number of distinct states.
 
-This is mainly a check on gotlaplus itself. Two independently built engines arriving at the same state count is good evidence that neither is skipping or inventing states. The project's [conformance suite](https://github.com/cB-Sigma/gotlaplus/tree/main/conformance) does this for 36 models on every commit.
+This is mainly a check on gotlaplus itself. If two independently built engines arrive at the same state count, it is unlikely that either is skipping or inventing states. The project's [conformance suite](https://github.com/cB-Sigma/gotlaplus/tree/main/conformance) does this for 36 models on every commit.
 
 ## What TLC does and doesn't verify
-
-It is worth being exact about this, because "we ran TLC" can mean more than one thing.
 
 A Go closure can't be turned into TLA+ text in general. So the export works like this. gotlaplus runs the model natively and records, for every goroutine, which operation it performs next after each sequence of results it could observe. Those recordings go into the generated module as tables. The rest of the module is a fixed, hand-written TLA+ definition of what each primitive means: when a `lock` is enabled, what a buffered `send` does to the channel, how an unbuffered send pairs with a receive, which waiter a `Signal` may wake, and so on.
 
@@ -790,7 +788,7 @@ type Violation struct {
 
 # When the checker says no
 
-A model checker that quietly skips part of the state space is worse than none, because its passes can't be trusted. So gotlaplus has one rule for anything it can't handle: stop, and say why. None of the situations below produce a pass.
+If a model checker silently skips part of the state space, its passes mean nothing. So when gotlaplus meets something it can't handle, it stops and reports it. None of the situations below produce a pass.
 
 These come back as `Result.Err`. Under `tla.Check` they fail the test with `tla: cannot check this model: ...`.
 
@@ -920,13 +918,13 @@ When `tla.Check` passes, this has been established:
 
 > For the model you wrote, in every state reachable under any interleaving of its goroutines and any outcome of its `tla.Choose` calls, no invariant is false, no assertion fails, nothing panics, and (unless you turned it off) there is no deadlock.
 
-That is an exhaustive statement, not a statistical one. It is also a statement about the model and nothing else.
+Every reachable state was visited; nothing was sampled. But the statement is about the model and nothing else.
 
 ## What it doesn't say
 
-**It says nothing about code the model doesn't contain.** The model is a simplified picture of your system. If the real code has a path the model leaves out, the checker never saw it. Keeping the model honest is your side of the bargain.
+**It says nothing about code the model doesn't contain.** The model is a simplified picture of your system. If the real code has a path the model leaves out, the checker never saw it. Whether the model matches the code is up to you.
 
-**It only holds for the size you checked.** A pass with 2 participants is not a proof for 5. In practice most concurrency bugs show up at small sizes, which is why this is useful at all, but it is an empirical observation and not a theorem.
+**It only holds for the size you checked.** A pass with 2 participants is not a proof for 5. Most concurrency bugs do show up at small sizes, but that is experience, not a guarantee.
 
 **It covers safety, not liveness.** "Nothing bad happens" is checked. "Something good eventually happens" is not, except in the form of deadlock.
 
@@ -949,14 +947,14 @@ That is an exhaustive statement, not a statistical one. It is also a statement a
 
 ## How much to trust the checker itself
 
-A fair question for any verification tool. What there is:
+What backs it up:
 
 - A test suite for each primitive, including the cases that must be rejected.
 - The [conformance suite](https://github.com/cB-Sigma/gotlaplus/tree/main/conformance): 36 models checked by both the native engine and TLC, which must agree on the verdict, the shortest counterexample length and the number of distinct states.
 - A mutation test that deliberately breaks the TLA+ semantics in five different ways and requires every one to show up as a disagreement, so the cross-check is known to be able to fail.
 - Runtime checks that the model is deterministic and that goroutines aren't reading hidden state, on every search.
 
-What there isn't: a formal proof of the engine, or years of production use. It is a young project. If you find a model where it gives a wrong answer, that is the most valuable bug report there is.
+There is no formal proof of the engine and it hasn't had years of use. If you find a model where it gives a wrong answer, please report it.
 
 ---
 
@@ -972,7 +970,7 @@ From that it works out which operations are **enabled**. A `Lock` is enabled whe
 
 The scheduler picks one enabled operation, applies its effect to the shared state, and lets that goroutine run until its next operation. That is one **step**. A state where goroutines remain and nothing is enabled is a deadlock.
 
-Knowing what each goroutine is about to do before choosing is what makes deadlock detection exact, and it is what lets a blocked goroutine simply not be scheduled.
+Because the scheduler sees what each goroutine is about to do before it chooses, a blocked goroutine is never scheduled, and deadlock detection is exact.
 
 ## Searching
 
@@ -1009,4 +1007,4 @@ The generated module contains these automata as tables, together with a fixed TL
 
 [DESIGN.md](https://github.com/cB-Sigma/gotlaplus/blob/main/DESIGN.md) in the repository goes deeper, including the alternatives that were considered.
 
-The ideas here are borrowed. Controlling a scheduler by intercepting synchronisation operations goes back to Microsoft Research's CHESS. Drop-in replacements for the standard primitives is the approach of [Loom](https://github.com/tokio-rs/loom) for Rust. Breadth-first search over fingerprinted states is how TLC works. [TLA-ts](https://github.com/aidenybai/tla-ts) brought the idea to TypeScript and prompted this project.
+None of these ideas are new. Controlling a scheduler by intercepting synchronisation operations goes back to Microsoft Research's CHESS. Drop-in replacements for the standard primitives is the approach of [Loom](https://github.com/tokio-rs/loom) for Rust. Breadth-first search over fingerprinted states is how TLC works. [TLA-ts](https://github.com/aidenybai/tla-ts) brought the idea to TypeScript and prompted this project.

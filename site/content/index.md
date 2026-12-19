@@ -1,21 +1,23 @@
 title: gotlaplus
-summary: A model checker for Go. Write a small concurrent model in Go, run it under go test, and get the shortest interleaving that breaks it.
+summary: A model checker for Go. Write the concurrent part of your design as a Go test and get the shortest goroutine ordering that deadlocks or breaks an invariant.
 order: 0
 ---
-## Why this exists
+## Why
 
-Concurrency bugs live in orderings nobody thought to try. Tests run one ordering, the race detector checks the ones that happened to occur, and review catches what the reviewer can hold in their head. A model checker tries all of them.
+Tests exercise one ordering of your goroutines. The race detector looks at the orderings that happened to occur. A model checker goes through all of them, which is how you find the bug that needs four things to happen in exactly the wrong order.
 
-TLA+ has done this for decades and is very good at it, but it means learning a new language and keeping a separate spec in step with the code. gotlaplus takes the same idea and keeps you in Go: the model is a Go function, the properties are Go functions, and a failure is a failing test.
+TLA+ is the usual tool for this. It works well, but the spec is written in another language and lives apart from the code. Here the model is a Go function and a failure is a failing test.
 
-<div class="grid">
-<div class="card"><h3>Just Go</h3><p>No Java, no separate tool, no dependencies. <code>tla.Mutex</code> where you'd write <code>sync.Mutex</code>, <code>tla.NewChan</code> where you'd write <code>make(chan T)</code>.</p></div>
-<div class="card"><h3>Shortest counterexample</h3><p>The search is breadth-first, so the trace you get is the shortest one there is, with the file and line of every step.</p></div>
-<div class="card"><h3>Replayable</h3><p>Every failure comes with a token that reruns exactly that schedule. Pin it as a regression test, or step through it in a debugger.</p></div>
-<div class="card"><h3>Cross-checked against TLC</h3><p>One option exports the model to TLA+ and has TLC check it too. CI requires both engines to agree on 36 models.</p></div>
-<div class="card"><h3>Loud about what it can't do</h3><p>A stray <code>go</code> statement, a hidden shared variable, a search that hit its bound: each is an error with an explanation, never a quiet pass.</p></div>
-<div class="card"><h3>Lives in go test</h3><p>Models are ordinary tests. They run in CI next to everything else and fail the build the same way.</p></div>
-</div>
+## What's in it
+
+| | |
+| --- | --- |
+| Primitives | `tla.Mutex`, `tla.RWMutex`, `tla.WaitGroup`, `tla.Once`, `tla.Cond`, channels, `select`, shared variables. They behave like the ones in `sync`. |
+| Traces | The search is breadth-first, so you get the shortest failing schedule, with the file and line of each step. |
+| Replay | Each failure prints a token that reruns that exact schedule. You can pin it as a regression test or step through it in a debugger. |
+| TLC | One option exports the model to TLA+ and runs TLC on it as a second engine. CI checks that the two agree on 36 models. |
+| Errors | Things the checker can't handle correctly (a plain `go` statement, a variable shared behind its back, a search that ran out of budget) are reported as errors. They never count as a pass. |
+| Dependencies | None. Java is only needed if you use TLC. |
 
 ## What it checks
 
@@ -24,7 +26,7 @@ TLA+ has done this for decades and is very good at it, but it means learning a n
 - **Deadlock**: some goroutine is not finished and nothing can run.
 - **Panics**: send on a closed channel, unlocking an unlocked mutex, a negative `WaitGroup`, or any panic in your own model code.
 
-Liveness ("this eventually happens") is not checked yet. [What a pass means](limits/) is honest about the rest.
+Liveness ("this eventually happens") is not checked yet. [What a pass means](limits/) lists the other limits.
 
 ## Examples
 

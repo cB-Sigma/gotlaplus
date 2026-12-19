@@ -21,8 +21,9 @@
 {{if .Landing}}
 <main class="home">
 <section class="hero">
-  <h1>Find the interleaving<br>that <em>breaks</em> your design.</h1>
-  <p>gotlaplus is a model checker for Go. You write a small concurrent model with goroutines, channels and mutexes, and <code>go test</code> runs it under every possible schedule. If one of them breaks an invariant or deadlocks, you get the shortest such schedule, step by step.</p>
+  <p class="kicker">gotlaplus</p>
+  <h1>A model checker for Go</h1>
+  <p>Write the concurrent part of your design as a Go test. gotlaplus runs it under every ordering of its goroutines and prints the shortest one that deadlocks or breaks an invariant.</p>
   <div class="cta">
     <code class="install">go get github.com/cB-Sigma/gotlaplus</code>
     <a class="btn" href="getting-started/">Get started</a>
@@ -47,7 +48,7 @@
     </div>
   </div>
 </section>
-<p class="note">This is the real output for this test, with the source locations left out. It is the shortest schedule that loses an update: 10 steps, found after exploring 38 states. Step through it with the buttons or the arrow keys.</p>
+<p class="note">Real output for this test, minus the file and line columns. Use the buttons or the arrow keys to step through it.</p>
 {{.Body}}
 </main>
 <script>

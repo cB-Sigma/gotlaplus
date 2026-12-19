@@ -13,7 +13,7 @@ From that it works out which operations are **enabled**. A `Lock` is enabled whe
 
 The scheduler picks one enabled operation, applies its effect to the shared state, and lets that goroutine run until its next operation. That is one **step**. A state where goroutines remain and nothing is enabled is a deadlock.
 
-Knowing what each goroutine is about to do before choosing is what makes deadlock detection exact, and it is what lets a blocked goroutine simply not be scheduled.
+Because the scheduler sees what each goroutine is about to do before it chooses, a blocked goroutine is never scheduled, and deadlock detection is exact.
 
 ## Searching
 
@@ -50,4 +50,4 @@ The generated module contains these automata as tables, together with a fixed TL
 
 [DESIGN.md](https://github.com/cB-Sigma/gotlaplus/blob/main/DESIGN.md) in the repository goes deeper, including the alternatives that were considered.
 
-The ideas here are borrowed. Controlling a scheduler by intercepting synchronisation operations goes back to Microsoft Research's CHESS. Drop-in replacements for the standard primitives is the approach of [Loom](https://github.com/tokio-rs/loom) for Rust. Breadth-first search over fingerprinted states is how TLC works. [TLA-ts](https://github.com/aidenybai/tla-ts) brought the idea to TypeScript and prompted this project.
+None of these ideas are new. Controlling a scheduler by intercepting synchronisation operations goes back to Microsoft Research's CHESS. Drop-in replacements for the standard primitives is the approach of [Loom](https://github.com/tokio-rs/loom) for Rust. Breadth-first search over fingerprinted states is how TLC works. [TLA-ts](https://github.com/aidenybai/tla-ts) brought the idea to TypeScript and prompted this project.

@@ -3,7 +3,7 @@ summary: Four small models, each with a broken variant and a fixed one. All of t
 section: Guide
 order: 5
 ---
-Each example is a package under [`examples/`](https://github.com/cB-Sigma/gotlaplus/tree/main/examples). The tests assert that the broken variant fails in the expected way and that the fixed one passes, so the examples can't quietly rot.
+Each example is a package under [`examples/`](https://github.com/cB-Sigma/gotlaplus/tree/main/examples). Its tests check that the broken variant fails in the expected way and that the fixed one passes.
 
 ## Lost update
 
@@ -11,7 +11,7 @@ Each example is a package under [`examples/`](https://github.com/cB-Sigma/gotlap
 
 Two goroutines do `v := count.Load(); count.Store(v + 1)`. The checker finds the schedule where both read before either writes. Holding a mutex across the two operations, or using `count.Update`, makes it pass.
 
-This is the model from [Getting started](../getting-started/). It is also a reasonable template: a few `tla` objects, a few goroutines, one assertion at the end.
+This is the model from [Getting started](../getting-started/).
 
 ## Bounded queue
 
@@ -45,7 +45,7 @@ shortest schedule: 34 steps (1257 states explored)
   g3 is blocked at boundedqueue.go:48: be woken on changed
 ```
 
-Thirty-four steps is not something you find by staring at the code, and a stress test may run for a long time before it happens to hit it. Switching to `Broadcast` passes: 1,871 states, none stuck.
+A 34-step schedule is hard to find by reading the code, and a stress test can run for a long time before it happens to hit it. With `Broadcast` the model passes: 1,871 states, none stuck.
 
 ## Dining philosophers
 
@@ -74,7 +74,7 @@ The property is atomicity, as an [invariant](../properties/#invariants): no part
 
 The broken variant has an impatient participant. After voting yes it checks for the decision with a `select` that has a default case, and if nothing has arrived it aborts on its own. The [trace](../traces/#anatomy-of-a-trace) shows the result: the coordinator has two yes votes and commits the other participant.
 
-The lesson is the one two-phase commit is known for. After voting yes, a participant has given up the right to decide alone. It has to wait.
+Once a participant has voted yes it can no longer decide alone. It has to wait for the coordinator, and the fixed variant does.
 
 ## Sizes and times
 

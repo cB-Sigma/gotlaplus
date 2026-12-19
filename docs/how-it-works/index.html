@@ -60,7 +60,7 @@
 <p>When a goroutine calls a <code>tla</code> operation, say <code>mu.Lock()</code>, it doesn't perform it. It publishes a description of what it wants to do and parks. Once every goroutine is parked, the scheduler has the complete picture: for each goroutine, the operation it is waiting to perform.</p>
 <p>From that it works out which operations are <strong>enabled</strong>. A <code>Lock</code> is enabled when the mutex is free. A buffered <code>Send</code> is enabled when there is room. An unbuffered <code>Send</code> is enabled only together with a matching <code>Recv</code> in another goroutine, and the pair is a single step. A <code>Select</code> contributes one option per ready case, or its default when none is ready.</p>
 <p>The scheduler picks one enabled operation, applies its effect to the shared state, and lets that goroutine run until its next operation. That is one <strong>step</strong>. A state where goroutines remain and nothing is enabled is a deadlock.</p>
-<p>Knowing what each goroutine is about to do before choosing is what makes deadlock detection exact, and it is what lets a blocked goroutine simply not be scheduled.</p>
+<p>Because the scheduler sees what each goroutine is about to do before it chooses, a blocked goroutine is never scheduled, and deadlock detection is exact.</p>
 <h2 id="searching">Searching</h2>
 <p>Goroutines can't be snapshotted or rewound, so the search is by re-execution. A schedule is a list of choices. To explore a schedule, the checker runs the model from the top and makes those choices in order.</p>
 <p>The search is breadth-first: all schedules of length 1, then length 2, and so on. The first violation found is therefore one with the fewest steps possible, which is why traces are short.</p>
@@ -81,7 +81,7 @@
 <p><a href="../tlc/#what-tlc-does-and-doesnt-verify">Checking with TLC</a> covers what this does and doesn't independently confirm.</p>
 <h2 id="further-reading">Further reading</h2>
 <p><a href="https://github.com/cB-Sigma/gotlaplus/blob/main/DESIGN.md">DESIGN.md</a> in the repository goes deeper, including the alternatives that were considered.</p>
-<p>The ideas here are borrowed. Controlling a scheduler by intercepting synchronisation operations goes back to Microsoft Research's CHESS. Drop-in replacements for the standard primitives is the approach of <a href="https://github.com/tokio-rs/loom">Loom</a> for Rust. Breadth-first search over fingerprinted states is how TLC works. <a href="https://github.com/aidenybai/tla-ts">TLA-ts</a> brought the idea to TypeScript and prompted this project.</p>
+<p>None of these ideas are new. Controlling a scheduler by intercepting synchronisation operations goes back to Microsoft Research's CHESS. Drop-in replacements for the standard primitives is the approach of <a href="https://github.com/tokio-rs/loom">Loom</a> for Rust. Breadth-first search over fingerprinted states is how TLC works. <a href="https://github.com/aidenybai/tla-ts">TLA-ts</a> brought the idea to TypeScript and prompted this project.</p>
 
     <nav class="pager">
       <a class="prev" href="../limits/"><small>Previous</small>What a pass means</a>
