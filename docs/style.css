@@ -105,11 +105,11 @@ blockquote p:last-child { margin: 0; }
 
 /* Landing page */
 .home { max-width: 712px; margin: 0 auto; padding: 0 16px 3rem; }
-.hero { padding: 4.5rem 0 1.2rem; }
+.hero { padding: 4.5rem 0 .5rem; }
 .kicker { font: 600 1rem var(--mono); color: var(--accent) !important; margin: 0 0 .6rem !important; }
 .hero h1 { font-size: clamp(2.2rem, 6vw, 3.2rem); line-height: 1.05; letter-spacing: -.035em; margin-bottom: 1rem; }
 .hero p { font-size: 1.2rem; color: var(--muted); margin-bottom: 0; }
-.how { list-style: none; counter-reset: how; margin: 1.6rem 0 3rem; padding: 0; }
+.how { list-style: none; counter-reset: how; margin: .8rem 0 2rem; padding: 0; }
 .how li { counter-increment: how; display: flex; gap: .9rem; align-items: baseline; padding: .55rem 0; border-top: 1px solid var(--line); margin: 0; }
 .how li:last-child { border-bottom: 1px solid var(--line); }
 .how li::before { content: counter(how); font: 600 .85rem var(--mono); color: var(--accent); flex: none; width: 1rem; }
@@ -119,9 +119,14 @@ kbd { font: .85em var(--mono); border: 1px solid var(--line); border-bottom-widt
 .tabs { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; padding: 2px; background: var(--panel); }
 .tabs button { font: inherit; font-size: .9rem; border: 0; background: transparent; color: var(--muted); padding: .3rem .8rem; border-radius: 6px; cursor: pointer; }
 .tabs button[aria-selected="true"] { background: var(--bg); color: var(--ink); font-weight: 600; box-shadow: 0 0 0 1px var(--line); }
-.install { margin: 3rem 0 0; }
+.install { margin: 0; }
+.install > p { margin: 0 0 .5rem !important; color: var(--ink) !important; }
+.copy { margin-bottom: 1.2rem !important; }
+.btn { border: 0; font: inherit; font-weight: 600; cursor: pointer; }
+a.ghost { text-decoration: none; display: inline-block; }
+.count { color: var(--muted); font-weight: 400; margin-left: .3rem; }
 .copy { position: relative; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: .8rem 5rem .9rem 1rem; margin-bottom: .8rem; }
-.copy span { display: block; font: 600 .72rem var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-bottom: .35rem; }
+.copy span { display: none; font: 600 .72rem var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-bottom: .35rem; }
 .copy code { display: block; background: none; border: 0; padding: 0; font-size: .86rem; line-height: 1.55; overflow-wrap: anywhere; }
 .copy button { position: absolute; top: .7rem; right: .7rem; font: inherit; font-size: .85rem; border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 6px; padding: .2rem .7rem; cursor: pointer; }
 .copy button:hover { border-color: var(--accent); color: var(--accent-ink); }
@@ -129,8 +134,9 @@ kbd { font: .85em var(--mono); border: 1px solid var(--line); border-bottom-widt
 .bugs { list-style: none; padding: 0; margin: 1.2rem 0; }
 .bugs li { padding: .8rem 0; border-top: 1px solid var(--line); margin: 0; }
 .bugs li:last-child { border-bottom: 1px solid var(--line); }
-.bugs b { display: block; }
-.bugs small { display: block; margin-top: .2rem;  color: var(--muted); font: .8rem var(--mono); }
+.bugs b { margin-right: .5rem; }
+.bugs p { margin: .2rem 0 0; }
+.bugs small {  color: var(--muted); font: .8rem var(--mono); }
 
 .ghost { font: inherit; font-size: .93rem; padding: .6rem 1rem; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--ink); cursor: pointer; }
 .ghost:hover { border-color: var(--accent); color: var(--accent-ink); }
@@ -195,6 +201,10 @@ a.card h3 { color: var(--accent-ink); font-family: var(--mono); font-size: .95re
   .hero { padding-top: 2.8rem; }
   .top nav { gap: .8rem; font-size: .88rem; }
 }
+.cta { display: flex; flex-wrap: wrap; gap: .7rem; align-items: center; }
+.btn { display: inline-block; padding: .6rem 1.1rem; border-radius: 8px; background: var(--accent); color: #fff; text-decoration: none; }
+.btn:hover { filter: brightness(1.08); }
+@media (prefers-color-scheme: dark) { .btn { color: #1a1206; } }
 /* Background */ .bg { background-color: #ffffff; }
 /* PreWrapper */ .chroma { background-color: #ffffff; }
 /* Error */ .chroma .err { color: #a61717; background-color: #e3d2d2 }

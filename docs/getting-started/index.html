@@ -144,7 +144,12 @@
 </span></span><span class="line"><span class="cl"><span class="p">}</span>
 </span></span></code></pre><h2 id="keep-it-small">Keep it small</h2>
 <p>The number of possible orders grows very quickly with the number of goroutines and steps. Most bugs of this kind already show up at tiny sizes: two or three goroutines, a queue that holds one item, a couple of messages. Start there, and make the test bigger only once the small one passes.</p>
-<p>This is also why you check one piece and not a whole program. See <a href="../#why-a-small-test-and-not-my-whole-program">why a small test</a>.</p>
+<h2 id="why-one-piece-and-not-the-whole-program">Why one piece, and not the whole program</h2>
+<ul>
+<li>The checker has to decide which goroutine moves next, so the test uses <code>tla.Mutex</code>, <code>tla.NewChan</code> and <code>tla.Go</code> in place of <code>sync.Mutex</code>, <code>make(chan)</code> and <code>go</code>.</li>
+<li>It reruns the test from the start for each order. A real database write or network call can't be rerun like that.</li>
+<li>The number of orders grows too fast for a whole program to finish.</li>
+</ul>
 <p>Next: <a href="../writing-models/">the primitives you can use in a model</a>.</p>
 
     <nav class="pager">

@@ -124,6 +124,10 @@ func TestNaiveTableDeadlocks(t *testing.T) {
 
 The number of possible orders grows very quickly with the number of goroutines and steps. Most bugs of this kind already show up at tiny sizes: two or three goroutines, a queue that holds one item, a couple of messages. Start there, and make the test bigger only once the small one passes.
 
-This is also why you check one piece and not a whole program. See [why a small test](../#why-a-small-test-and-not-my-whole-program).
+## Why one piece, and not the whole program
+
+- The checker has to decide which goroutine moves next, so the test uses `tla.Mutex`, `tla.NewChan` and `tla.Go` in place of `sync.Mutex`, `make(chan)` and `go`.
+- It reruns the test from the start for each order. A real database write or network call can't be rerun like that.
+- The number of orders grows too fast for a whole program to finish.
 
 Next: [the primitives you can use in a model](../writing-models/).
