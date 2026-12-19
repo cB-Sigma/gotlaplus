@@ -471,7 +471,11 @@ func TestIgnoreDeadlock(t *testing.T) {
 		})
 		ch.Send(1)
 	}
-	want(t, tla.Deadlock, "deadlock", model)
+	res := want(t, tla.Deadlock, "goroutine leak: main returned, but 1 goroutine can never finish", model)
+	// The receive is inside ch.All; the report must point at the model's loop.
+	if res != nil && res.Violation != nil && !strings.Contains(res.Violation.Blocked[0], "engine_test.go") {
+		t.Errorf("blocked goroutine is not located in the model: %q", res.Violation.Blocked[0])
+	}
 	pass(t, model, tla.IgnoreDeadlock())
 }
 

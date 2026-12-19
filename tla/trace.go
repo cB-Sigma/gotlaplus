@@ -17,6 +17,17 @@ func (v *Violation) Headline() string {
 		}
 		return s
 	case Deadlock:
+		// When main has returned, what is left is a leak rather than the whole
+		// program seizing up. It is the same condition, named more usefully.
+		mainStuck := len(v.Blocked) == 0
+		for _, b := range v.Blocked {
+			if strings.HasPrefix(b, "main is blocked") {
+				mainStuck = true
+			}
+		}
+		if !mainStuck {
+			return fmt.Sprintf("goroutine leak: main returned, but %s can never finish", plural(len(v.Blocked), "goroutine"))
+		}
 		return "deadlock: no goroutine can make progress"
 	case Panic:
 		return "panic in model: " + v.Message

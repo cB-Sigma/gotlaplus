@@ -21,6 +21,19 @@ var (
 
 var pkgPrefix = reflect.TypeOf(run{}).PkgPath() + "."
 
+// pkgDir is where this package's source lives. Frames are recognised as the
+// checker's own by file, not by function name: the closures of generic
+// methods are named after the package that instantiated them.
+var pkgDir = func() string {
+	_, file, _, _ := runtime.Caller(0)
+	return filepath.Dir(file) + string(filepath.Separator)
+}()
+
+func internalFile(file string) bool {
+	return strings.HasPrefix(file, pkgDir) && !strings.HasSuffix(file, "_test.go") &&
+		!strings.ContainsRune(file[len(pkgDir):], filepath.Separator)
+}
+
 // callers records where in user code an operation was requested.
 type callers [8]uintptr
 
@@ -45,7 +58,7 @@ func (c callers) location() string {
 		if strings.HasPrefix(f.Function, "runtime.") || strings.HasPrefix(f.Function, "iter.") {
 			return ""
 		}
-		if !strings.HasPrefix(f.Function, pkgPrefix) || strings.HasSuffix(f.File, "_test.go") {
+		if !internalFile(f.File) {
 			return fmt.Sprintf("%s:%d", filepath.Base(f.File), f.Line)
 		}
 		if !more {
@@ -329,7 +342,11 @@ func userStack(b []byte) string {
 		if strings.HasPrefix(fn, pkgPrefix+"(*proc).main") {
 			break
 		}
-		internal := strings.HasPrefix(fn, pkgPrefix) && !strings.Contains(file, "_test.go:")
+		path := strings.TrimSpace(file)
+		if i := strings.LastIndex(path, ":"); i >= 0 {
+			path = path[:i]
+		}
+		internal := internalFile(path)
 		if internal || strings.HasPrefix(fn, "runtime.") || strings.HasPrefix(fn, "iter.") {
 			continue
 		}
