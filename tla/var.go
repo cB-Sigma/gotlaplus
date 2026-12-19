@@ -69,7 +69,9 @@ func (v *Var[T]) Store(x T) {
 }
 
 // Update replaces the value with f(value) in one atomic step, like an atomic
-// add. f must be a pure function of its argument.
+// add, and returns the new value. f must be a pure function of its argument,
+// and the argument must not escape: the caller has observed the new value
+// only. To act on the old value, use Load then Store, or CompareAndSwap.
 func (v *Var[T]) Update(f func(T) T) T {
 	r := current("Var.Update")
 	c := v.core(r)

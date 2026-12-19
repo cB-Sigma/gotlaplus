@@ -854,3 +854,43 @@ func TestCondOnTheReadSideOfAnRWMutex(t *testing.T) {
 		rw.RUnlock()
 	})
 }
+
+// A goroutine started with the go statement that never calls into the package
+// is still concurrency the checker cannot see.
+func TestGoStatementThatNeverCallsInIsRejected(t *testing.T) {
+	stop := make(chan struct{})
+	defer close(stop)
+	res := tla.Run(func() {
+		x := tla.NewVar("x", 0)
+		go func() { <-stop }()
+		x.Store(1)
+	}, tla.Watchdog(2*time.Second))
+	if res.Err == nil || !strings.Contains(res.Err.Error(), "started a goroutine with the go statement at engine_test.go:") {
+		t.Fatalf("want an error about the go statement, got %+v", res)
+	}
+}
+
+// One that calls in only after the check is over must not take the process
+// down with a second, misleading error.
+func TestGoStatementThatCallsInAfterTheCheck(t *testing.T) {
+	late := make(chan struct{})
+	done := make(chan struct{})
+	res := tla.Run(func() {
+		x := tla.NewVar("x", 0)
+		go func() {
+			<-late
+			defer close(done)
+			x.Store(100)
+		}()
+		x.Store(1)
+	}, tla.Watchdog(2*time.Second))
+	if res.Err == nil || !strings.Contains(res.Err.Error(), "not the go statement") {
+		t.Fatalf("want an error about the go statement, got %+v", res)
+	}
+	close(late)
+	select {
+	case <-done:
+		t.Fatal("the stray goroutine ran its Store after the check")
+	case <-time.After(100 * time.Millisecond):
+	}
+}

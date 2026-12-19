@@ -249,7 +249,10 @@ func (c *config) runTLC(spec *Spec) (*TLCRun, []choiceKey, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), c.tlcTimeout)
 	defer cancel()
 	// One worker: TLC's breadth-first search then reports a shortest trace.
-	cmd := exec.CommandContext(ctx, java, "-XX:+UseParallelGC", "-cp", jar, "tlc2.TLC",
+	// TLC unpacks its standard modules into java.io.tmpdir and removes them
+	// when it exits, so two runs sharing a temp directory can delete each
+	// other's files. Each run gets its own.
+	cmd := exec.CommandContext(ctx, java, "-XX:+UseParallelGC", "-Djava.io.tmpdir="+meta, "-cp", jar, "tlc2.TLC",
 		"-workers", "1", "-nowarning", "-metadir", meta, "-config", spec.Name+".cfg", spec.Name+".tla")
 	cmd.Dir = dir
 	raw, runErr := cmd.CombinedOutput()

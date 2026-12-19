@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"runtime"
 	"runtime/debug"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -232,11 +234,31 @@ type run struct {
 	shown    []*object // objects in creation order, for traces
 	kinds    map[string]int
 	enc      encoder
+	goids    []uint64 // every goroutine this execution has run a model goroutine on
+}
+
+// orphaned is set once a goroutine the checker does not control has been
+// seen. Such a goroutine may outlive the check; when it then calls into the
+// package it is parked instead of crashing the process with a second error.
+var (
+	orphaned atomic.Bool
+	orphans  sync.Map // goroutine id -> struct{}
+)
+
+func isOrphan() bool {
+	if !orphaned.Load() {
+		return false
+	}
+	_, ok := orphans.Load(goid())
+	return ok
 }
 
 func current(what string) *run {
 	r := active.Load()
 	if r == nil {
+		if isOrphan() {
+			select {}
+		}
 		panic("tla: " + what + " used outside a model; call it from the function passed to tla.Check or tla.Run")
 	}
 	return r
@@ -306,6 +328,7 @@ type unwind struct{}
 
 func (p *proc) main(r *run) {
 	p.goid = goid()
+	r.goids = append(r.goids, p.goid)
 	defer func() {
 		r.live--
 		v := recover()
@@ -387,6 +410,62 @@ func (r *run) stray(what string, at callers) {
 	default:
 	}
 	select {}
+}
+
+// leftBehind looks, at the end of an execution, for goroutines that a model
+// goroutine started with the go statement and that are still alive. One that
+// never calls into the package would otherwise go unnoticed, and one that
+// calls in late would do it after the check is over.
+//
+// The goroutine count is a cheap first test; only when it is off does this
+// read every stack and look for "created by ... in goroutine N" naming one of
+// the execution's own goroutines.
+func (r *run) leftBehind() *failure {
+	if runtime.NumGoroutine() <= r.cfg.baseline+r.live {
+		return nil
+	}
+	buf := make([]byte, 64<<10)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+	var found *failure
+	for _, g := range strings.Split(string(buf), "\n\n") {
+		i := strings.LastIndex(g, "\ncreated by ")
+		if i < 0 {
+			continue
+		}
+		by, where, _ := strings.Cut(g[i+len("\ncreated by "):], "\n")
+		fn, parent, ok := strings.Cut(by, " in goroutine ")
+		if !ok || strings.HasPrefix(fn, "iter.") {
+			continue // a model goroutine, or one with no known parent
+		}
+		id, err := strconv.ParseUint(strings.TrimSpace(parent), 10, 64)
+		if err != nil || !slices.Contains(r.goids, id) {
+			continue
+		}
+		var self uint64
+		fmt.Sscanf(g, "goroutine %d ", &self)
+		orphans.Store(self, struct{}{})
+		orphaned.Store(true)
+		if found != nil {
+			continue
+		}
+		where = strings.TrimSpace(where)
+		if j := strings.LastIndex(where, " +0x"); j >= 0 {
+			where = where[:j]
+		}
+		if j := strings.LastIndexByte(where, '/'); j >= 0 {
+			where = where[j+1:]
+		}
+		found = &failure{kind: modelFault,
+			msg: "the model started a goroutine with the go statement at " + where + ", and the checker cannot schedule it. Start model goroutines with tla.Go (or WaitGroup.Go), not the go statement"}
+	}
+	return found
 }
 
 // do is called on a model goroutine: publish the pending operation, hand
@@ -830,6 +909,9 @@ func (c *config) exec(model func(), prefix []pick, parent *digest, record bool) 
 		}
 		out.fp = r.fingerprint()
 		r.checkBehaviour()
+		if f := r.leftBehind(); f != nil {
+			panic(&modelError{msg: f.msg})
+		}
 	}
 	return out
 }

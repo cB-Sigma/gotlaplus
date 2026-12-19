@@ -17,6 +17,13 @@ Start model goroutines with tla.Go (or WaitGroup.Go), not the go statement
 
 **Cause.** The model used a plain `go` statement, and that goroutine touched a `tla` object.
 
+If the goroutine is still running when an execution ends without having touched one, the message names the `go` statement instead:
+
+```
+the model started a goroutine with the go statement at model_test.go:12, and the checker
+cannot schedule it. Start model goroutines with tla.Go (or WaitGroup.Go), not the go statement
+```
+
 **Fix.** `tla.Go(f)` instead of `go f()`.
 
 ## State the checker can't see
