@@ -124,7 +124,17 @@ one, with tests that hold both to their expected result.
 | [`philosophers`](examples/philosophers) | dining philosophers, everyone takes the left fork first | 6 steps |
 | [`twophase`](examples/twophase) | two-phase commit where a participant times out and aborts alone | 16 steps |
 
-<!-- REALBUGS -->
+## Real bugs
+
+The examples above are textbook problems, so I also tried the checker on bugs that real projects shipped and later fixed. [`examples/realbugs`](examples/realbugs) has 176 of them, from Kubernetes (45), Docker (38), CockroachDB (28), etcd (28), gRPC (18), Istio, Knative Serving, Hugo, Syncthing and BoltDB. Each one is a small model with a `fixed` switch and two tests: the checker has to find the bug in the model of the old code, and the model with the upstream fix applied has to pass an exhaustive check. All 176 pairs hold and run in CI.
+
+To be clear about what that means:
+
+- These are known bugs. gotlaplus didn't discover any of them. The lists come from two studies, [Tu et al., ASPLOS 2019](https://songlh.github.io/paper/go-study.pdf) and GoBench (Yuan et al., CGO 2021).
+- The models are simplified by hand from the fix commits. They keep the goroutines, locks and channels the bug depends on and drop the rest.
+- Some of the bugs are in the projects' tests, not in shipped code.
+
+What it does show is that when a bug like these is in a design you've written down as a model, the checker finds it, usually in a handful of steps (6 on average, 25 at most), and stays quiet on the repaired version. The [full list](https://cb-sigma.github.io/gotlaplus/bugs/) links every model to its upstream issue or commit.
 
 ## <a name="tlc"></a>Checking with TLC
 

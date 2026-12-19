@@ -1,0 +1,1762 @@
+[
+  {
+    "package": "boltdb377",
+    "project": "boltdb",
+    "upstream": "https://github.com/boltdb/bolt/pull/377",
+    "kind": "order violation (Close does not wait for an open transaction)",
+    "summary": "models a database closed under a running transaction in BoltDB",
+    "found": "assertion failed: transaction is using a database that Close has unmapped (boltdb377.go:34)",
+    "steps": 7,
+    "states": 21
+  },
+  {
+    "package": "cockroach10214",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/pull/10214",
+    "kind": "deadlock (two mutexes taken in opposite orders)",
+    "summary": "models a lock-order deadlock fixed in CockroachDB",
+    "found": "goroutine leak: main returned, but 2 goroutines can never finish",
+    "steps": 4,
+    "states": 12
+  },
+  {
+    "package": "cockroach1055",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/pull/1055",
+    "kind": "deadlock (a mutex held while waiting on a WaitGroup)",
+    "summary": "models a shutdown deadlock fixed in CockroachDB's Stopper",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 6,
+    "states": 17
+  },
+  {
+    "package": "cockroach10790",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/pull/10790",
+    "kind": "goroutine leak (a receive nobody will ever satisfy)",
+    "summary": "models a goroutine leak fixed in CockroachDB",
+    "found": "goroutine leak: main returned, but 1 goroutine can never finish",
+    "steps": 4,
+    "states": 21
+  },
+  {
+    "package": "cockroach13197",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/pull/13197",
+    "kind": "goroutine leak (waiting on a context nobody cancels)",
+    "summary": "models a goroutine leak fixed in CockroachDB's tests",
+    "found": "goroutine leak: main returned, but 1 goroutine can never finish",
+    "steps": 0,
+    "states": 1
+  },
+  {
+    "package": "cockroach13755",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/pull/13755",
+    "kind": "goroutine leak (waiting on a context nobody cancels)",
+    "summary": "models a goroutine leak fixed in CockroachDB's tests",
+    "found": "goroutine leak: main returned, but 1 goroutine can never finish",
+    "steps": 1,
+    "states": 3
+  },
+  {
+    "package": "cockroach1462",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/pull/1462",
+    "kind": "deadlock (a worker stuck on a send while Stop waits for it)",
+    "summary": "models a shutdown deadlock fixed in CockroachDB's multiraft tests",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 10,
+    "states": 44
+  },
+  {
+    "package": "cockroach16167",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/pull/16167",
+    "kind": "deadlock (a read lock taken twice with a writer in between)",
+    "summary": "models a read-lock deadlock fixed in CockroachDB's SQL executor",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 2,
+    "states": 5
+  },
+  {
+    "package": "cockroach18101",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/pull/18101",
+    "kind": "goroutine leak (a send nobody will ever receive)",
+    "summary": "models a goroutine leak fixed in CockroachDB's RESTORE",
+    "found": "goroutine leak: main returned, but 1 goroutine can never finish",
+    "steps": 5,
+    "states": 15
+  },
+  {
+    "package": "cockroach2448",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/pull/2448",
+    "kind": "deadlock (two goroutines each blocked on a send to the other)",
+    "summary": "models a deadlock between two event loops fixed in CockroachDB",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 4,
+    "states": 5
+  },
+  {
+    "package": "cockroach24808",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/pull/24808",
+    "kind": "deadlock (a send on a full channel before its reader exists)",
+    "summary": "models a startup deadlock fixed in CockroachDB's compactor",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 2,
+    "states": 5
+  },
+  {
+    "package": "cockroach25456",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/pull/25456",
+    "kind": "deadlock (a blocking receive where a poll was meant)",
+    "summary": "models a blocking bug fixed in CockroachDB's consistency queue",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 1,
+    "states": 3
+  },
+  {
+    "package": "cockroach35073",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/pull/35073",
+    "kind": "deadlock (a producer blocked on a channel its consumer abandoned)",
+    "summary": "models a blocked producer fixed in CockroachDB's DistSQL outbox",
+    "found": "goroutine leak: main returned, but 1 goroutine can never finish",
+    "steps": 4,
+    "states": 12
+  },
+  {
+    "package": "cockroach35501",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/pull/35501",
+    "kind": "data race (goroutines share the range loop's variable)",
+    "summary": "models a loop variable race fixed in CockroachDB",
+    "found": "invariant \"no data race on loop variable c\" violated",
+    "steps": 5,
+    "states": 8
+  },
+  {
+    "package": "cockroach35931",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/pull/35931",
+    "kind": "deadlock (cancellation blocked on a full channel)",
+    "summary": "models a deadlock during flow cancellation fixed in CockroachDB's DistSQL",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 4,
+    "states": 6
+  },
+  {
+    "package": "cockroach3710",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/pull/3710",
+    "kind": "deadlock (a read lock taken twice with a writer in between)",
+    "summary": "models a read-lock deadlock fixed in CockroachDB's store",
+    "found": "goroutine leak: main returned, but 2 goroutines can never finish",
+    "steps": 3,
+    "states": 8
+  },
+  {
+    "package": "cockroach4407",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/pull/4407",
+    "kind": "order violation (WaitGroup.Add racing with Wait)",
+    "summary": "models a WaitGroup misuse fixed in CockroachDB",
+    "found": "assertion failed: worker added after Stop had waited for all workers (cockroach4407.go:43)",
+    "steps": 8,
+    "states": 22
+  },
+  {
+    "package": "cockroach584",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/pull/584",
+    "kind": "deadlock (a mutex left locked on the way out of a loop)",
+    "summary": "models a missing unlock fixed in CockroachDB's gossip",
+    "found": "goroutine leak: main returned, but 1 goroutine can never finish",
+    "steps": 5,
+    "states": 19
+  },
+  {
+    "package": "cockroach6181",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/pull/6181",
+    "kind": "deadlock (a read lock taken twice with a writer in between)",
+    "summary": "models a read-lock deadlock fixed in CockroachDB's range descriptor cache",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 8,
+    "states": 31
+  },
+  {
+    "package": "cockroach7504",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/pull/7504",
+    "kind": "deadlock (two mutexes taken in opposite orders)",
+    "summary": "models a lock-order deadlock fixed in CockroachDB's table lease manager",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 8,
+    "states": 31
+  },
+  {
+    "package": "cockroach9935",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/pull/9935",
+    "kind": "deadlock (a mutex locked twice by the same goroutine)",
+    "summary": "models a self-deadlock fixed in CockroachDB's logging package",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 2,
+    "states": 4
+  },
+  {
+    "package": "cockroachc0a373bf",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/commit/0a373bf1c1761d3ed1b18a58b9007161ac1d84ab",
+    "kind": "data race (a slice sorted in place while a request still reads it)",
+    "summary": "models a data race fixed in CockroachDB's transaction coordinator",
+    "found": "invariant \"no data race on intent spans\" violated",
+    "steps": 5,
+    "states": 12
+  },
+  {
+    "package": "cockroachc13b7170",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/commit/13b7170638509279be231aa23c714c91635e9ac6",
+    "kind": "data race (a field read without the lock that guards its writes)",
+    "summary": "models a data race fixed in CockroachDB's gossip tests",
+    "found": "invariant \"no data race on testStorage.info\" violated",
+    "steps": 7,
+    "states": 18
+  },
+  {
+    "package": "cockroachc2e36078",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/commit/2e360787f013010f39ee0804c772d216d546772e",
+    "kind": "order violation (a worker registered while Stop is waiting for workers)",
+    "summary": "models a shutdown race fixed in CockroachDB's RPC context",
+    "found": "assertion failed: RunWorker after Stop has waited for the workers (cockroachc2e36078.go:43)",
+    "steps": 8,
+    "states": 22
+  },
+  {
+    "package": "cockroachc380e8e1",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/commit/380e8e1dcee91861a8a96aa6a0600c1d8500c902",
+    "kind": "data race (one method of a mutex-guarded struct forgot the lock)",
+    "summary": "models a data race fixed in CockroachDB's range statistics",
+    "found": "invariant \"no data race on rangeStats.MVCCStats\" violated",
+    "steps": 5,
+    "states": 26
+  },
+  {
+    "package": "cockroachc38dfe43",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/commit/38dfe4326de2a1c4d2881f227b94923017d95ce7",
+    "kind": "data race (a global reset before the goroutines reading it were stopped)",
+    "summary": "models a data race fixed in CockroachDB's storage tests",
+    "found": "invariant \"no data race on TestingCommandFilter\" violated",
+    "steps": 3,
+    "states": 6
+  },
+  {
+    "package": "cockroachc81e5855",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/commit/81e5855770d4f80dd9919278049aee5cb4afe47c",
+    "kind": "data race (an object owned by one goroutine used from another)",
+    "summary": "models a data race fixed in CockroachDB's node startup",
+    "found": "invariant \"no data race on socketResolver.exhausted\" violated",
+    "steps": 3,
+    "states": 8
+  },
+  {
+    "package": "cockroachcd5a604c",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/commit/d5a604c99d9e9741f7f2242de204abde1b47c2d9",
+    "kind": "data race (a slice copied after the lock that guards it was released)",
+    "summary": "models a data race fixed in CockroachDB's BACKUP",
+    "found": "invariant \"no data race on mu.files\" violated",
+    "steps": 12,
+    "states": 46
+  },
+  {
+    "package": "cockroachce9631ff",
+    "project": "cockroach",
+    "upstream": "https://github.com/cockroachdb/cockroach/commit/e9631ff35d1418bd9cb18e56e3180bd195c64f89",
+    "kind": "data race (a global read without the lock its writers take)",
+    "summary": "models a data race fixed in CockroachDB's system config",
+    "found": "invariant \"no data race on ZoneConfigHook\" violated",
+    "steps": 3,
+    "states": 8
+  },
+  {
+    "package": "etcd10492",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/pull/10492",
+    "kind": "deadlock (a mutex locked twice by the same goroutine)",
+    "summary": "models a self-deadlock in the etcd lessor",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 8,
+    "states": 9
+  },
+  {
+    "package": "etcd3077",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/pull/3077",
+    "kind": "data race (channel fields created by the goroutine that is being started)",
+    "summary": "models a data race on start-up fixed in etcd",
+    "found": "invariant \"no data race on raftNode.stopped/done\" violated",
+    "steps": 3,
+    "states": 8
+  },
+  {
+    "package": "etcd4876",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/pull/4876",
+    "kind": "data race (test changes a global while server goroutines read it)",
+    "summary": "models a data race on a package variable fixed in etcd",
+    "found": "invariant \"no data race on ProgressReportInterval\" violated",
+    "steps": 3,
+    "states": 6
+  },
+  {
+    "package": "etcd5509",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/pull/5509",
+    "kind": "deadlock (a read lock is never released on an error path)",
+    "summary": "models a leaked read lock in the etcd v3 client",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 10,
+    "states": 38
+  },
+  {
+    "package": "etcd6708",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/pull/6708",
+    "kind": "deadlock (a read lock taken while holding the write lock)",
+    "summary": "models a self-deadlock in the etcd v2 HTTP client",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 2,
+    "states": 3
+  },
+  {
+    "package": "etcd6857",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/pull/6857",
+    "kind": "goroutine leak (a send to an event loop that has exited)",
+    "summary": "models a hang in raft's Node.Status after Stop",
+    "found": "goroutine leak: main returned, but 1 goroutine can never finish",
+    "steps": 3,
+    "states": 7
+  },
+  {
+    "package": "etcd6873",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/pull/6873",
+    "kind": "deadlock (waiting for a goroutine while holding the lock it needs)",
+    "summary": "models a deadlock when stopping the gRPC proxy's watch broadcasts",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 4,
+    "states": 8
+  },
+  {
+    "package": "etcd7443",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/pull/7443",
+    "kind": "deadlock (a channel send under a mutex, with the only reader stuck)",
+    "summary": "models a deadlock between etcd's client balancer and gRPC's address watcher",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 21,
+    "states": 120
+  },
+  {
+    "package": "etcd7492",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/pull/7492",
+    "kind": "deadlock (a channel send under a mutex the receiver needs)",
+    "summary": "models a deadlock between etcd's simple-token store and its TTL keeper",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 12,
+    "states": 67
+  },
+  {
+    "package": "etcd7902",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/pull/7902",
+    "kind": "deadlock (a lock held while waiting for a peer that needs it)",
+    "summary": "models a deadlock in etcd's election stress runner",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 4,
+    "states": 10
+  },
+  {
+    "package": "etcd8194",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/pull/8194",
+    "kind": "data race (background loop left running reads a global a later test writes)",
+    "summary": "models a data race between two tests fixed in etcd",
+    "found": "invariant \"no data race on leaseRevokeRate\" violated",
+    "steps": 4,
+    "states": 17
+  },
+  {
+    "package": "etcd9446",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/pull/9446",
+    "kind": "data race (read buffer reset outside the lock its readers hold)",
+    "summary": "models a data race during defragmentation fixed in etcd",
+    "found": "invariant \"no data race on readTx.buf\" violated",
+    "steps": 12,
+    "states": 51
+  },
+  {
+    "package": "etcdc0b77b42",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/commit/0b77b42cad99623940c93c5d3b80503de665c198",
+    "kind": "data race (a pair of fields written by one goroutine and read by another)",
+    "summary": "models a data race on the leader fields of etcd's standby mode",
+    "found": "invariant \"no data race on standby.leader and leaderAddr\" violated",
+    "steps": 2,
+    "states": 5
+  },
+  {
+    "package": "etcdc2c83362",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/commit/2c83362e63e6b796ea988442483673056c567455",
+    "kind": "data race (a field read before the lock that guards its writes is taken)",
+    "summary": "models a data race in the reconnection logic of etcd's v3 KV client",
+    "found": "invariant \"no data race on kv.conn\" violated",
+    "steps": 7,
+    "states": 66
+  },
+  {
+    "package": "etcdc2e59635",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/commit/2e59635bea6a105581087bb93f68186f35cb0263",
+    "kind": "order violation (WaitGroup.Add inside the goroutine it accounts for)",
+    "summary": "models a WaitGroup misuse in an early etcd peer sender",
+    "found": "assertion failed: stop returned with 0 of 1 posts finished (etcdc2e59635.go:38)",
+    "steps": 2,
+    "states": 4
+  },
+  {
+    "package": "etcdc3edd363",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/commit/3edd36315d1f57c76deed13b5aacfa6403ff4dc0",
+    "kind": "data race (a counter incremented by one goroutine and read by others)",
+    "summary": "models a data race on the revision of etcd's auth store",
+    "found": "invariant \"no data race on authStore.revision\" violated",
+    "steps": 4,
+    "states": 16
+  },
+  {
+    "package": "etcdc5ee85be",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/commit/5ee85bea7ca62fe4bf4ab5866ff9862abb42a6bc",
+    "kind": "data race (a map shared by a stream's receive and send loops)",
+    "summary": "models a data race on the progress map of etcd's watch server",
+    "found": "invariant \"no data race on serverWatchStream.progress\" violated",
+    "steps": 2,
+    "states": 5
+  },
+  {
+    "package": "etcdc7adb765",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/commit/7adb765660aa7548017583bcb338c5398c7c6fca",
+    "kind": "order violation (WaitGroup.Add inside the goroutine it accounts for)",
+    "summary": "models a WaitGroup misuse in an early etcd peer",
+    "found": "assertion failed: stop returned with 0 of 2 handlers finished (etcdc7adb765.go:45)",
+    "steps": 3,
+    "states": 9
+  },
+  {
+    "package": "etcdc7b7feb4",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/commit/7b7feb46fcf13da75f93797740ffc6034bb585ff",
+    "kind": "goroutine leak (a send nobody will ever receive)",
+    "summary": "models a goroutine leak in etcd's lease HTTP client",
+    "found": "goroutine leak: main returned, but 1 goroutine can never finish",
+    "steps": 4,
+    "states": 24
+  },
+  {
+    "package": "etcdc91ff6f3",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/commit/91ff6f30b50a14158ec10cdd24836d775a336f52",
+    "kind": "deadlock (a read lock taken while holding the write lock)",
+    "summary": "models a self-deadlock in the etcd gRPC proxy's watch broadcast",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 3,
+    "states": 4
+  },
+  {
+    "package": "etcdcae062a0",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/commit/ae062a0825a4100d0cf9ac7c8bb0fa1ca69c6814",
+    "kind": "deadlock (a read lock taken while holding the write lock)",
+    "summary": "models a self-deadlock in the etcd v2 HTTP client",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 2,
+    "states": 3
+  },
+  {
+    "package": "etcdcb2a15ec",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/commit/b2a15ec327ead1caf6d6983092dae17e09c88dd1",
+    "kind": "deadlock (a lock held across a read that only the lock's next owner can end)",
+    "summary": "models a deadlock in etcd's expect helper on macOS",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 2,
+    "states": 4
+  },
+  {
+    "package": "etcdcb7cf238",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/commit/b7cf2385e6874d07f32f183007e50f4448b7e3a2",
+    "kind": "deadlock (one loop both feeds and drains the same state machine)",
+    "summary": "models a deadlock in etcd's raftexample",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 1,
+    "states": 2
+  },
+  {
+    "package": "etcdccb9a3e0",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/commit/cb9a3e04b141d150a370f1e6329428b621742041",
+    "kind": "goroutine leak (a derived context that is never cancelled)",
+    "summary": "models a goroutine leak in the etcd v2 HTTP client",
+    "found": "goroutine leak: main returned, but 1 goroutine can never finish",
+    "steps": 2,
+    "states": 3
+  },
+  {
+    "package": "etcdcd21d2e6",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/commit/d21d2e6624bc5400e52baa45804668f5f9b6a161",
+    "kind": "deadlock (waiting for a goroutine while holding the lock it needs)",
+    "summary": "models a deadlock when closing an etcd v3 client whose connection is broken",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 3,
+    "states": 10
+  },
+  {
+    "package": "etcdcd7a027e",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/commit/d7a027e476130efded2005f0b381cd5b283d2978",
+    "kind": "data race (a shared event modified after it has been given away)",
+    "summary": "models a data race on events handed out by etcd's v2 store watcher hub",
+    "found": "invariant \"no data race on event in history\" violated",
+    "steps": 7,
+    "states": 21
+  },
+  {
+    "package": "etcdce129223",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/commit/e129223dbebaa5a13b9564dea27fdcd5bbebb317",
+    "kind": "atomicity violation (a revision read, then used after it moved on)",
+    "summary": "models a panic when etcd's v3 client resumes a watch after reconnecting",
+    "found": "panic in model: unexpected resume revision",
+    "steps": 6,
+    "states": 21
+  },
+  {
+    "package": "etcdcfb12a4e",
+    "project": "etcd",
+    "upstream": "https://github.com/etcd-io/etcd/commit/fb12a4e412fee79c8c59277f7e49d5cca5ed901f",
+    "kind": "deadlock (a mutex locked twice by the same goroutine)",
+    "summary": "models a self-deadlock in etcd's backend batch transaction",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 5,
+    "states": 10
+  },
+  {
+    "package": "grpc1275",
+    "project": "grpc",
+    "upstream": "https://github.com/grpc/grpc-go/pull/1275",
+    "kind": "goroutine leak (a reader nobody wakes up)",
+    "summary": "models a stream reader left blocked by CloseStream in grpc-go's HTTP/2 client transport",
+    "found": "goroutine leak: main returned, but 1 goroutine can never finish",
+    "steps": 1,
+    "states": 2
+  },
+  {
+    "package": "grpc1353",
+    "project": "grpc",
+    "upstream": "https://github.com/grpc/grpc-go/pull/1353",
+    "kind": "deadlock (a channel send under a mutex the receiver needs)",
+    "summary": "models a deadlock between grpc-go's round-robin balancer and the client connection's address watcher",
+    "found": "goroutine leak: main returned, but 2 goroutines can never finish",
+    "steps": 5,
+    "states": 8
+  },
+  {
+    "package": "grpc1424",
+    "project": "grpc",
+    "upstream": "https://github.com/grpc/grpc-go/pull/1424",
+    "kind": "goroutine leak (waiting on a channel that is never closed)",
+    "summary": "models a goroutine leak in grpc-go's DialContext",
+    "found": "goroutine leak: main returned, but 1 goroutine can never finish",
+    "steps": 3,
+    "states": 6
+  },
+  {
+    "package": "grpc1460",
+    "project": "grpc",
+    "upstream": "https://github.com/grpc/grpc-go/pull/1460",
+    "kind": "deadlock (a channel receive while holding a mutex)",
+    "summary": "models a deadlock in grpc-go's client keepalive",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 15,
+    "states": 73
+  },
+  {
+    "package": "grpc1546",
+    "project": "grpc",
+    "upstream": "https://github.com/grpc/grpc-go/pull/1546",
+    "kind": "double close / send on closed channel (a check and its flag update split apart)",
+    "summary": "models concurrent WriteStatus calls closing a channel twice in grpc-go's http.Handler based server transport",
+    "found": "panic in model: send on closed channel ht.writes",
+    "steps": 9,
+    "states": 50
+  },
+  {
+    "package": "grpc1687",
+    "project": "grpc",
+    "upstream": "https://github.com/grpc/grpc-go/pull/1687",
+    "kind": "panic (send on a closed channel)",
+    "summary": "models a send on a closed channel fixed in gRPC-Go",
+    "found": "panic in model: send on closed channel writes",
+    "steps": 5,
+    "states": 8
+  },
+  {
+    "package": "grpc1688",
+    "project": "grpc",
+    "upstream": "https://github.com/grpc/grpc-go/pull/1688",
+    "kind": "data race (a map iterated while another goroutine inserts)",
+    "summary": "models a data race on the sub-connection set of grpc-go's balancer wrapper",
+    "found": "invariant \"no data race on ccb.subConns\" violated",
+    "steps": 4,
+    "states": 11
+  },
+  {
+    "package": "grpc1814",
+    "project": "grpc",
+    "upstream": "https://github.com/grpc/grpc-go/pull/1814",
+    "kind": "data race (a field written after its \"ready\" channel was closed)",
+    "summary": "models a data race on a client stream's compression field in grpc-go's HTTP/2 client transport",
+    "found": "invariant \"no data race on s.recvCompress\" violated",
+    "steps": 9,
+    "states": 42
+  },
+  {
+    "package": "grpc1859",
+    "project": "grpc",
+    "upstream": "https://github.com/grpc/grpc-go/pull/1859",
+    "kind": "deadlock (flow-control quota taken and never given back)",
+    "summary": "models transport send quota that is lost when a write fails half way, in grpc-go's HTTP/2 transport",
+    "found": "goroutine leak: main returned, but 1 goroutine can never finish",
+    "steps": 5,
+    "states": 13
+  },
+  {
+    "package": "grpc2371",
+    "project": "grpc",
+    "upstream": "https://github.com/grpc/grpc-go/pull/2371",
+    "kind": "panic (nil pointer after an order violation)",
+    "summary": "models a nil pointer dereference fixed in gRPC-Go",
+    "found": "panic in model: runtime error: invalid memory address or nil pointer dereference",
+    "steps": 10,
+    "states": 31
+  },
+  {
+    "package": "grpc3017",
+    "project": "grpc",
+    "upstream": "https://github.com/grpc/grpc-go/pull/3017",
+    "kind": "deadlock (a missing unlock on an early return)",
+    "summary": "models a mutex that is never released in grpclb's sub-connection cache",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 12,
+    "states": 41
+  },
+  {
+    "package": "grpc3090",
+    "project": "grpc",
+    "upstream": "https://github.com/grpc/grpc-go/pull/3090",
+    "kind": "data race (field assigned from a call that already started its reader)",
+    "summary": "models a data race in resolver set-up fixed in gRPC-Go",
+    "found": "invariant \"no data race on ccr.resolver\" violated",
+    "steps": 6,
+    "states": 11
+  },
+  {
+    "package": "grpc660",
+    "project": "grpc",
+    "upstream": "https://github.com/grpc/grpc-go/pull/660",
+    "kind": "goroutine leak (a send nobody will ever receive)",
+    "summary": "models a goroutine leak in grpc-go's benchmark client",
+    "found": "goroutine leak: main returned, but 1 goroutine can never finish",
+    "steps": 3,
+    "states": 10
+  },
+  {
+    "package": "grpc795",
+    "project": "grpc",
+    "upstream": "https://github.com/grpc/grpc-go/pull/795",
+    "kind": "deadlock (Lock written where Unlock was meant)",
+    "summary": "models a self-deadlock in grpc-go's Server.GracefulStop",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 6,
+    "states": 13
+  },
+  {
+    "package": "grpc862",
+    "project": "grpc",
+    "upstream": "https://github.com/grpc/grpc-go/pull/862",
+    "kind": "goroutine leak (a retry loop whose context is never cancelled)",
+    "summary": "models a goroutine leak in grpc-go's DialContext",
+    "found": "goroutine leak: main returned, but 1 goroutine can never finish",
+    "steps": 2,
+    "states": 10
+  },
+  {
+    "package": "grpcc0be94ab",
+    "project": "grpc",
+    "upstream": "https://github.com/grpc/grpc-go/commit/0be94ab3f591b9b6ba5b3c5702c0701e92b4bc28",
+    "kind": "data race (a field read after the mutex was released)",
+    "summary": "models a data race on the transport field of grpc-go's client connection",
+    "found": "invariant \"no data race on cc.transport\" violated",
+    "steps": 12,
+    "states": 26
+  },
+  {
+    "package": "grpcc47fc4a2",
+    "project": "grpc",
+    "upstream": "https://github.com/grpc/grpc-go/commit/47fc4a2936669af9ec8f851be845f2d4c7bcca18",
+    "kind": "goroutine leak (waiting on a context nobody cancels)",
+    "summary": "models a goroutine leak in grpc-go's NewClientStream",
+    "found": "goroutine leak: main returned, but 1 goroutine can never finish",
+    "steps": 2,
+    "states": 5
+  },
+  {
+    "package": "grpcc9df0e93",
+    "project": "grpc",
+    "upstream": "https://github.com/grpc/grpc-go/commit/9df0e935c037988e64e30498b6ecf3c7a99411a2",
+    "kind": "data race (a field assigned after the mutex was released)",
+    "summary": "models a data race on the stream quota pool of grpc-go's HTTP/2 client transport",
+    "found": "invariant \"no data race on t.streamsQuota\" violated",
+    "steps": 8,
+    "states": 20
+  },
+  {
+    "package": "hugo3251",
+    "project": "hugo",
+    "upstream": "https://github.com/gohugoio/hugo/pull/3251",
+    "kind": "deadlock (waiting for one lock while holding another)",
+    "summary": "models a deadlock in Hugo's getJSON/getCSV remote fetch",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 9,
+    "states": 31
+  },
+  {
+    "package": "hugo5379",
+    "project": "hugo",
+    "upstream": "https://github.com/gohugoio/hugo/pull/5379",
+    "kind": "deadlock (a mutex still held when it is needed again)",
+    "summary": "models a deadlock in Hugo's page content initialisation",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 7,
+    "states": 15
+  },
+  {
+    "package": "istio16224",
+    "project": "istio",
+    "upstream": "https://github.com/istio/istio/pull/16224",
+    "kind": "deadlock (a channel send made while holding a lock the receiver needs)",
+    "summary": "models a deadlock in an Istio config monitor test",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 3,
+    "states": 6
+  },
+  {
+    "package": "istio16742",
+    "project": "istio",
+    "upstream": "https://github.com/istio/istio/pull/16742",
+    "kind": "data race",
+    "summary": "models a data race fixed in Istio's Pilot",
+    "found": "invariant \"no data race on modelNode.WorkloadLabels\" violated",
+    "steps": 8,
+    "states": 28
+  },
+  {
+    "package": "istio17860",
+    "project": "istio",
+    "upstream": "https://github.com/istio/istio/pull/17860",
+    "kind": "deadlock (a lock is held across a wait that only the blocked goroutine can end)",
+    "summary": "models a stall in the Istio pilot agent's Envoy restart logic",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 9,
+    "states": 30
+  },
+  {
+    "package": "istio18454",
+    "project": "istio",
+    "upstream": "https://github.com/istio/istio/pull/18454",
+    "kind": "deadlock (a receive from a timer channel that was already drained)",
+    "summary": "models a timer reset that blocks for ever in Galley's publishing strategy",
+    "found": "goroutine leak: main returned, but 1 goroutine can never finish",
+    "steps": 10,
+    "states": 115
+  },
+  {
+    "package": "istio8144",
+    "project": "istio",
+    "upstream": "https://github.com/istio/istio/pull/8144",
+    "kind": "data race",
+    "summary": "models a data race fixed in Istio's TTL cache test",
+    "found": "invariant \"no data race on callbackRecorder.callbacks\" violated",
+    "steps": 7,
+    "states": 54
+  },
+  {
+    "package": "istio8214",
+    "project": "istio",
+    "upstream": "https://github.com/istio/istio/pull/8214",
+    "kind": "data race",
+    "summary": "models a data race fixed in Istio's LRU cache",
+    "found": "invariant \"no data race on lruCache.stats\" violated",
+    "steps": 15,
+    "states": 87
+  },
+  {
+    "package": "istio8967",
+    "project": "istio",
+    "upstream": "https://github.com/istio/istio/pull/8967",
+    "kind": "data race",
+    "summary": "models a data race fixed in Galley's file system source",
+    "found": "invariant \"no data race on fsSource.donec\" violated",
+    "steps": 4,
+    "states": 11
+  },
+  {
+    "package": "kubernetes10182",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/pull/10182",
+    "kind": "deadlock (a channel send made while holding a lock)",
+    "summary": "models a deadlock in the kubelet status manager",
+    "found": "goroutine leak: main returned, but 2 goroutines can never finish",
+    "steps": 7,
+    "states": 30
+  },
+  {
+    "package": "kubernetes11298",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/pull/11298",
+    "kind": "deadlock (a condition variable signal that nobody was waiting for yet)",
+    "summary": "models a deadlock in the Mesos master election notifier that shipped in the Kubernetes contrib tree",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 9,
+    "states": 63
+  },
+  {
+    "package": "kubernetes13058",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/pull/13058",
+    "kind": "order violation (WaitGroup.Done before WaitGroup.Add)",
+    "summary": "models a WaitGroup misuse fixed in Kubernetes",
+    "found": "panic in model: negative WaitGroup counter on handled",
+    "steps": 4,
+    "states": 18
+  },
+  {
+    "package": "kubernetes13135",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/pull/13135",
+    "kind": "deadlock (two locks taken in opposite orders)",
+    "summary": "models a lock-order deadlock in the API server's storage Cacher",
+    "found": "goroutine leak: main returned, but 2 goroutines can never finish",
+    "steps": 15,
+    "states": 30
+  },
+  {
+    "package": "kubernetes1321",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/pull/1321",
+    "kind": "deadlock (a channel send made while holding a lock)",
+    "summary": "models a deadlock in the watch multiplexer",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 2,
+    "states": 5
+  },
+  {
+    "package": "kubernetes25331",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/pull/25331",
+    "kind": "goroutine leak (a send nobody will ever receive)",
+    "summary": "models a goroutine leak in the etcd3 watcher",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 6,
+    "states": 10
+  },
+  {
+    "package": "kubernetes26980",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/pull/26980",
+    "kind": "deadlock (a channel send made while holding a lock)",
+    "summary": "models a deadlock in the shared informer's processorListener",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 10,
+    "states": 16
+  },
+  {
+    "package": "kubernetes30872",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/pull/30872",
+    "kind": "deadlock (two locks taken in opposite orders)",
+    "summary": "models a lock-order deadlock in the federation controllers' federated informer",
+    "found": "goroutine leak: main returned, but 2 goroutines can never finish",
+    "steps": 5,
+    "states": 12
+  },
+  {
+    "package": "kubernetes38669",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/pull/38669",
+    "kind": "goroutine leak (a send nobody will ever receive)",
+    "summary": "models a goroutine leak in the API server's watch cache",
+    "found": "goroutine leak: main returned, but 1 goroutine can never finish",
+    "steps": 5,
+    "states": 6
+  },
+  {
+    "package": "kubernetes39479",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/pull/39479",
+    "kind": "send on closed channel",
+    "summary": "models a panic when the kubelet's pod killer is stopped",
+    "found": "panic in model: send on closed channel resultCh",
+    "steps": 9,
+    "states": 20
+  },
+  {
+    "package": "kubernetes49404",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/pull/49404",
+    "kind": "data race (flag written by a handler goroutine, read by the test)",
+    "summary": "models a data race fixed in a Kubernetes test",
+    "found": "invariant \"no data race on called\" violated",
+    "steps": 4,
+    "states": 9
+  },
+  {
+    "package": "kubernetes5316",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/pull/5316",
+    "kind": "goroutine leak (a send nobody will ever receive)",
+    "summary": "models a goroutine leak fixed in Kubernetes",
+    "found": "goroutine leak: main returned, but 1 goroutine can never finish",
+    "steps": 2,
+    "states": 8
+  },
+  {
+    "package": "kubernetes58107",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/pull/58107",
+    "kind": "deadlock (a read lock held while waiting for work)",
+    "summary": "models a deadlock in the resource quota controller's worker pool",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 3,
+    "states": 7
+  },
+  {
+    "package": "kubernetes62464",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/pull/62464",
+    "kind": "deadlock (a read lock taken twice by one goroutine)",
+    "summary": "models a deadlock in the kubelet CPU manager's in-memory state",
+    "found": "goroutine leak: main returned, but 2 goroutines can never finish",
+    "steps": 4,
+    "states": 17
+  },
+  {
+    "package": "kubernetes6632",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/pull/6632",
+    "kind": "deadlock (a channel send made while holding a lock)",
+    "summary": "models a deadlock in the SPDY idle-timeout framer that Kubernetes vendored from docker/spdystream",
+    "found": "goroutine leak: main returned, but 2 goroutines can never finish",
+    "steps": 4,
+    "states": 12
+  },
+  {
+    "package": "kubernetes70277",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/pull/70277",
+    "kind": "goroutine leak (a poller that is never told to stop)",
+    "summary": "models a goroutine leak in wait.WaitFor",
+    "found": "goroutine leak: main returned, but 1 goroutine can never finish",
+    "steps": 1,
+    "states": 2
+  },
+  {
+    "package": "kubernetes70892",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/pull/70892",
+    "kind": "data race (workers replace a shared slice while others read it)",
+    "summary": "models a data race fixed in the Kubernetes scheduler",
+    "found": "invariant \"no data race on results[0]\" violated",
+    "steps": 12,
+    "states": 84
+  },
+  {
+    "package": "kubernetes77796",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/pull/77796",
+    "kind": "data race (a single-caller method run by overlapping goroutines)",
+    "summary": "models a data race fixed in a Kubernetes apiserver test",
+    "found": "invariant \"no data race on watchersBuffer\" violated",
+    "steps": 11,
+    "states": 42
+  },
+  {
+    "package": "kubernetes79631",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/pull/79631",
+    "kind": "data race (test reads a heap that a background flush pops from)",
+    "summary": "models a data race fixed in a Kubernetes scheduler test",
+    "found": "invariant \"no data race on podBackoffQ\" violated",
+    "steps": 12,
+    "states": 64
+  },
+  {
+    "package": "kubernetes80284",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/pull/80284",
+    "kind": "data race (two unsynchronised writes to a struct field)",
+    "summary": "models a data race fixed in the client-go exec credential plugin",
+    "found": "invariant \"no data race on onRotate\" violated",
+    "steps": 4,
+    "states": 9
+  },
+  {
+    "package": "kubernetes81091",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/pull/81091",
+    "kind": "data race (unsynchronised counter increment)",
+    "summary": "models a data race fixed in a Kubernetes scheduler test",
+    "found": "invariant \"no data race on numFilterCalled\" violated",
+    "steps": 11,
+    "states": 55
+  },
+  {
+    "package": "kubernetes81148",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/pull/81148",
+    "kind": "data race (object modified after it was published)",
+    "summary": "models a data race fixed in a Kubernetes scheduler test",
+    "found": "invariant \"no data race on podInfo.Timestamp\" violated",
+    "steps": 9,
+    "states": 26
+  },
+  {
+    "package": "kubernetes82239",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/pull/82239",
+    "kind": "data race (test and controller share an object that should have been copied)",
+    "summary": "models a data race fixed in a Kubernetes persistent volume controller test",
+    "found": "invariant \"no data race on test volume annotations\" violated",
+    "steps": 4,
+    "states": 10
+  },
+  {
+    "package": "kubernetes82550",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/pull/82550",
+    "kind": "data race (unsynchronised lazy initialisation)",
+    "summary": "models a data race fixed in the Kubernetes AWS credential provider",
+    "found": "invariant \"no data race on actualProvider\" violated",
+    "steps": 7,
+    "states": 37
+  },
+  {
+    "package": "kubernetes88331",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/pull/88331",
+    "kind": "data race (test reads queue internals without the queue lock)",
+    "summary": "models a data race fixed in Kubernetes scheduler tests",
+    "found": "invariant \"no data race on podBackoffQ\" violated",
+    "steps": 4,
+    "states": 11
+  },
+  {
+    "package": "kubernetes89164",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/pull/89164",
+    "kind": "data race (test calls a method reserved for the dispatch goroutine)",
+    "summary": "models a data race fixed in a Kubernetes apiserver test",
+    "found": "invariant \"no data race on watchersBuffer\" violated",
+    "steps": 12,
+    "states": 61
+  },
+  {
+    "package": "kubernetesc04e2dee",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/commit/04e2deeb287f7d60372ed853a75acfff3668cedc",
+    "kind": "deadlock (a lock that an error path forgets to release)",
+    "summary": "models a deadlock in the Azure cloud provider's zone lookup",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 2,
+    "states": 4
+  },
+  {
+    "package": "kubernetesc06082b1",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/commit/06082b1bdf4c9ff93e5acf33da49f0b091a47d3e",
+    "kind": "data race (WaitGroup.Add from zero concurrent with Wait)",
+    "summary": "models a misuse of sync.WaitGroup in the goroutine map used by the volume controllers",
+    "found": "invariant \"no data race on pending operations\" violated",
+    "steps": 4,
+    "states": 13
+  },
+  {
+    "package": "kubernetesc1f78b0f",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/commit/1f78b0fc6fe497dc2bcee755cc28369756ac41d0",
+    "kind": "data race (unsynchronised appends to a shared slice)",
+    "summary": "models a data race in the kubelet's fake Docker client",
+    "found": "invariant \"no data race on FakeDockerClient.called\" violated",
+    "steps": 2,
+    "states": 5
+  },
+  {
+    "package": "kubernetesc214d018",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/commit/214d0189113347a5475c227feff23330196613f5",
+    "kind": "deadlock (a non-reentrant lock taken twice by one goroutine)",
+    "summary": "models a self-deadlock in the network tester web server used by the Kubernetes e2e tests",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 2,
+    "states": 5
+  },
+  {
+    "package": "kubernetesc2e02967",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/commit/2e02967acae23126402560a246bafc16d364a52d",
+    "kind": "data race (a mutex copied along with its struct)",
+    "summary": "models a data race in the userspace proxy's Proxier",
+    "found": "invariant \"no data race on Proxier.serviceMap\" violated",
+    "steps": 4,
+    "states": 13
+  },
+  {
+    "package": "kubernetesc345f875",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/commit/345f875c51c0acd909f206b855d158b8e3adbbb3",
+    "kind": "order violation (a flag read before the other goroutine sets it)",
+    "summary": "models a race in the kube-aggregator proxy upgrade test",
+    "found": "assertion failed: expected called=true, got false (kubernetesc345f875.go:40)",
+    "steps": 5,
+    "states": 7
+  },
+  {
+    "package": "kubernetesc3c345ab",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/commit/3c345abafd024853d8ff0fb332db6076cfc610c5",
+    "kind": "data race (a read that skips the lock the writer uses)",
+    "summary": "models a data race in the attach/detach reconciler tests",
+    "found": "invariant \"no data race on FakeVolumePlugin.Attachers\" violated",
+    "steps": 4,
+    "states": 11
+  },
+  {
+    "package": "kubernetesc5cc841a",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/commit/5cc841a337fe2a8bcfe29450a6bc4650d9e348c2",
+    "kind": "deadlock (a lock that an error path forgets to release)",
+    "summary": "models a deadlock in the scheduler's equivalence cache handling",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 2,
+    "states": 5
+  },
+  {
+    "package": "kubernetesc6205509",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/commit/62055090b491e971bf24b69ef54a83ca0f93b8fd",
+    "kind": "order violation (fields used before another goroutine has set them)",
+    "summary": "models an order violation in the replication controller's watch test",
+    "found": "assertion failed: test sends on fakeEtcd.WatchResponse while it is still nil (kubernetesc6205509.go:41)",
+    "steps": 1,
+    "states": 2
+  },
+  {
+    "package": "kubernetesc6d8f2dd",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/commit/6d8f2dddec9b2693fce1488c61fd60e3b2212ded",
+    "kind": "data race (maps shared by two goroutines without a lock)",
+    "summary": "models a data race in the federation cluster controller",
+    "found": "invariant \"no data race on clusterKubeClientMap\" violated",
+    "steps": 2,
+    "states": 5
+  },
+  {
+    "package": "kubernetesc79d3d79",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/commit/79d3d795b512de861c01847fe75c4fc43d2d4f2d",
+    "kind": "order violation (stopping goroutines without waiting for them)",
+    "summary": "models a race in the ResourceConsumer used by the autoscaling e2e tests",
+    "found": "assertion failed: consume request sent after CleanUp deleted the consumer (kubernetesc79d3d79.go:43)",
+    "steps": 5,
+    "states": 18
+  },
+  {
+    "package": "kubernetesc842f15c",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/commit/842f15c3c62a510f3b1718bf1f086b8951533999",
+    "kind": "order violation (select picks the timer although stop is closed)",
+    "summary": "models a race in wait.JitterUntil",
+    "found": "assertion failed: f ran again after the stop channel was closed (kubernetesc842f15c.go:28)",
+    "steps": 4,
+    "states": 6
+  },
+  {
+    "package": "kubernetesc9916743",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/commit/991674380b7773d73afaeafeac6242bf3b6e6001",
+    "kind": "goroutine leak (a helper that is never told its caller returned)",
+    "summary": "models a goroutine leak in the client cache Reflector",
+    "found": "goroutine leak: main returned, but 1 goroutine can never finish",
+    "steps": 1,
+    "states": 2
+  },
+  {
+    "package": "kubernetesc9a2089a",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/commit/9a2089adc8b60e9a33ca59cdc931e21d956f1ff8",
+    "kind": "deadlock (a channel send made while holding a lock)",
+    "summary": "models a deadlock in the kubelet status manager when the status of a deleted pod is synced",
+    "found": "goroutine leak: main returned, but 2 goroutines can never finish",
+    "steps": 8,
+    "states": 14
+  },
+  {
+    "package": "kubernetesc9b00b7e",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/commit/9b00b7ef354725ffa57b3087c8add1990183f205",
+    "kind": "deadlock (a channel send made while holding a lock)",
+    "summary": "models a deadlock in the mock pod ListWatch used by the Mesos scheduler tests in the Kubernetes contrib tree",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 1,
+    "states": 2
+  },
+  {
+    "package": "kubernetescaa808a6",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/commit/aa808a650585daf17dcbcd13d4d68e7398d4dfd9",
+    "kind": "order violation (a result read before its collector has finished)",
+    "summary": "models a race in the kubelet's SyncManifests",
+    "found": "assertion failed: container-1 is in use but would be killed (kubernetescaa808a6.go:56)",
+    "steps": 6,
+    "states": 10
+  },
+  {
+    "package": "kubernetescd3639af",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/commit/d3639aff7397dd0f0d3553b82043401ff834a356",
+    "kind": "deadlock (a lock that an error path forgets to release)",
+    "summary": "models a deadlock in the API server's watch cache",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 6,
+    "states": 43
+  },
+  {
+    "package": "kubernetescde1f246",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/commit/de1f246e891fd6794185373f3d3722f80e1048d5",
+    "kind": "data race (a global pointer read and written without a lock)",
+    "summary": "models a data race on the kubelet's global capabilities",
+    "found": "invariant \"no data race on capabilities\" violated",
+    "steps": 2,
+    "states": 5
+  },
+  {
+    "package": "kubernetesce3311aa",
+    "project": "kubernetes",
+    "upstream": "https://github.com/kubernetes/kubernetes/commit/e3311aa93ac6c3ad89d648129fc351aa5eae1e5a",
+    "kind": "data race (a field written outside the lock its reader holds)",
+    "summary": "models a data race in the etcd watcher of the API server's storage layer",
+    "found": "invariant \"no data race on etcdWatcher.cancel\" violated",
+    "steps": 3,
+    "states": 8
+  },
+  {
+    "package": "moby17176",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/pull/17176",
+    "kind": "deadlock (a mutex is not released on an early return)",
+    "summary": "models a missing unlock in Docker's devicemapper driver",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 2,
+    "states": 4
+  },
+  {
+    "package": "moby18412",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/pull/18412",
+    "kind": "data race (a goroutine writes a named result after the function returned)",
+    "summary": "models a data race fixed in Docker's integration test helpers",
+    "found": "invariant \"no data race on exitCode result\" violated",
+    "steps": 3,
+    "states": 11
+  },
+  {
+    "package": "moby21233",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/pull/21233",
+    "kind": "deadlock (the only receiver of a channel exits early)",
+    "summary": "models a test in Docker's transfer manager that hung instead of failing",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 22,
+    "states": 308
+  },
+  {
+    "package": "moby22941",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/pull/22941",
+    "kind": "data race (goroutine closure captures the loop variable)",
+    "summary": "models a data race fixed in a Docker daemon test",
+    "found": "invariant \"no data race on loop variable pair\" violated",
+    "steps": 4,
+    "states": 7
+  },
+  {
+    "package": "moby25384",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/pull/25384",
+    "kind": "deadlock (Wait is called before all the goroutines are started)",
+    "summary": "models a misplaced WaitGroup.Wait in Docker's plugin manager",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 2,
+    "states": 3
+  },
+  {
+    "package": "moby27037",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/pull/27037",
+    "kind": "data race (goroutine closure captures the loop variable)",
+    "summary": "models a data race fixed in a Docker integration test",
+    "found": "invariant \"no data race on loop variable i\" violated",
+    "steps": 7,
+    "states": 20
+  },
+  {
+    "package": "moby27782",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/pull/27782",
+    "kind": "deadlock (a condition variable wait and a channel send block each other)",
+    "summary": "models a deadlock between Docker's JSON log follower and the fsnotify watcher it uses",
+    "found": "goroutine leak: main returned, but 2 goroutines can never finish",
+    "steps": 10,
+    "states": 48
+  },
+  {
+    "package": "moby28462",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/pull/28462",
+    "kind": "deadlock (a channel send made while holding a lock the receiver needs)",
+    "summary": "models a deadlock between Docker's health check monitor and a container state change",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 3,
+    "states": 8
+  },
+  {
+    "package": "moby29733",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/pull/29733",
+    "kind": "deadlock (a condition variable wait with nobody left to signal)",
+    "summary": "models a lost activation in Docker's v1 plugin registry",
+    "found": "goroutine leak: main returned, but 1 goroutine can never finish",
+    "steps": 8,
+    "states": 26
+  },
+  {
+    "package": "moby30408",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/pull/30408",
+    "kind": "deadlock (a condition variable wait whose condition can never become true)",
+    "summary": "models a wait for a plugin activation that had failed",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 9,
+    "states": 37
+  },
+  {
+    "package": "moby33293",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/pull/33293",
+    "kind": "deadlock (a send on an unbuffered channel before anyone can receive)",
+    "summary": "models a self-inflicted blocked send in Docker's client",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 1,
+    "states": 3
+  },
+  {
+    "package": "moby33781",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/pull/33781",
+    "kind": "goroutine leak (a send nobody will ever receive)",
+    "summary": "models a goroutine leak in Docker's health check monitor",
+    "found": "goroutine leak: main returned, but 1 goroutine can never finish",
+    "steps": 4,
+    "states": 14
+  },
+  {
+    "package": "moby36114",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/pull/36114",
+    "kind": "deadlock (a goroutine locks a mutex it already holds)",
+    "summary": "models a double lock in Docker's LCOW graph driver",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 2,
+    "states": 4
+  },
+  {
+    "package": "moby4395",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/pull/4395",
+    "kind": "goroutine leak (a send nobody will ever receive)",
+    "summary": "models a goroutine leak in Docker's utils.Go helper",
+    "found": "goroutine leak: main returned, but 1 goroutine can never finish",
+    "steps": 1,
+    "states": 3
+  },
+  {
+    "package": "moby4951",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/pull/4951",
+    "kind": "deadlock (two locks taken in opposite orders)",
+    "summary": "models a lock order deadlock in Docker's devicemapper driver",
+    "found": "goroutine leak: main returned, but 2 goroutines can never finish",
+    "steps": 5,
+    "states": 13
+  },
+  {
+    "package": "moby7559",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/pull/7559",
+    "kind": "deadlock (a mutex is not released before continuing a loop)",
+    "summary": "models a missing unlock in Docker's userland UDP proxy",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 2,
+    "states": 4
+  },
+  {
+    "package": "mobyc03ea216",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/commit/03ea2166b66632ee7cdd824d7acd87b15c9bccb2",
+    "kind": "deadlock (a mutex locked twice by the same goroutine)",
+    "summary": "models a self-deadlock in Docker's \"ps\" exited filter",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 6,
+    "states": 13
+  },
+  {
+    "package": "mobyc0d9e543",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/commit/0d9e54367f7bf7da9670de723d533eaa920868c8",
+    "kind": "deadlock (a mutex locked twice by the same goroutine)",
+    "summary": "models a self-deadlock in an early Docker's Container.Stop",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 3,
+    "states": 10
+  },
+  {
+    "package": "mobyc27b0604",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/commit/27b060492c483d61b76f18a529c94a71fdfc5312",
+    "kind": "double close (the same matcher runs in two goroutines and closes a channel)",
+    "summary": "models a double close in the event helpers of Docker's integration tests",
+    "found": "panic in model: close of closed channel testActions[start]",
+    "steps": 3,
+    "states": 9
+  },
+  {
+    "package": "mobyc2d21996",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/commit/2d21996eec8d3e6100f19fa0d0fa7adad25285ca",
+    "kind": "data race (a map is read without the lock that guards its writers)",
+    "summary": "models a data race in Docker's volume store",
+    "found": "invariant \"no data race on volumeStore.vols\" violated",
+    "steps": 5,
+    "states": 13
+  },
+  {
+    "package": "mobyc3037e4f",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/commit/3037e4f7c4eec06cf3a5afca6f58ec58b4bdd63e",
+    "kind": "goroutine leak (a reader of a pipe that is never closed)",
+    "summary": "models a goroutine leak in Docker's v2 image pull",
+    "found": "goroutine leak: main returned, but 1 goroutine can never finish",
+    "steps": 3,
+    "states": 5
+  },
+  {
+    "package": "mobyc378f065",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/commit/378f0657f963fa6c854643571e4fe83628466c01",
+    "kind": "double close (check-then-close from several goroutines)",
+    "summary": "models a double close in Docker's log copier and log watcher",
+    "found": "panic in model: close of closed channel closed",
+    "steps": 7,
+    "states": 28
+  },
+  {
+    "package": "mobyc37addf0",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/commit/37addf0a50ccba51630368c6ed09eb08166d6f48",
+    "kind": "deadlock (a mutex locked twice by the same goroutine)",
+    "summary": "models a self-deadlock in Docker's network connect and disconnect operations",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 3,
+    "states": 5
+  },
+  {
+    "package": "mobyc46b1194",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/commit/46b1194d996f6535e657bcb88428303305d3fe68",
+    "kind": "atomicity violation (an atomic add followed by a separate atomic load)",
+    "summary": "models an atomicity violation in Docker's signal trap",
+    "found": "assertion failed: two interrupts ran the cleanup 0 times (mobyc46b1194.go:42)",
+    "steps": 13,
+    "states": 121
+  },
+  {
+    "package": "mobyc4d00908",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/commit/4d009084de8cad94a180130eb57efa2a98df6d98",
+    "kind": "deadlock (a write lock requested while holding the read lock)",
+    "summary": "models a self-deadlock in Docker's plugin manager at shutdown",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 8,
+    "states": 9
+  },
+  {
+    "package": "mobyc4e262f6",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/commit/4e262f63876018ca78d54a98eee3f533352b0ac9",
+    "kind": "order violation (a select with two ready cases picks the wrong one)",
+    "summary": "models a lost stdin close event in Docker's containerd client",
+    "found": "assertion failed: the container started but the stdin close was never sent (mobyc4e262f6.go:47)",
+    "steps": 6,
+    "states": 14
+  },
+  {
+    "package": "mobyc52c0f36",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/commit/52c0f36f7b7aa794932fa41dfe50dc85f78e6146",
+    "kind": "send on closed channel (the starter closes a channel its worker still uses)",
+    "summary": "models a send on a closed channel in Docker's journald log reader",
+    "found": "panic in model: send on closed channel logWatcher.Msg",
+    "steps": 4,
+    "states": 14
+  },
+  {
+    "package": "mobyc58befe3",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/commit/58befe3081726ef74ea09198cd9488fb42c51f51",
+    "kind": "deadlock (two pipes drained one after the other)",
+    "summary": "models a deadlock in an early Docker's CmdStream",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 1,
+    "states": 2
+  },
+  {
+    "package": "mobyc8f6a144",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/commit/8f6a14452dfd88aedc8ac9577a98c38a555baadc",
+    "kind": "order violation that ends in a deadlock (a channel is created after its close was skipped)",
+    "summary": "models a lost activation in Docker's API server",
+    "found": "goroutine leak: main returned, but 1 goroutine can never finish",
+    "steps": 2,
+    "states": 4
+  },
+  {
+    "package": "mobyc985175f",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/commit/985175fd8f8f662d5067bd62a89330e9a437375c",
+    "kind": "atomicity violation (a counter is read, then decremented by what was read)",
+    "summary": "models a broken waiter count in Docker's named locker",
+    "found": "assertion failed: Unlock: no such lock, although the caller holds it (mobyc985175f.go:50)",
+    "steps": 25,
+    "states": 276
+  },
+  {
+    "package": "mobycab533f0",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/commit/ab533f06510a14a023c056604f9520741073acd3",
+    "kind": "data race (two goroutines write through one encoder)",
+    "summary": "models a data race in the test logger used by Docker's log copier test",
+    "found": "invariant \"no data race on json.Encoder\" violated",
+    "steps": 4,
+    "states": 9
+  },
+  {
+    "package": "mobycabfdaca",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/commit/abfdaca3f86d7951693697fbd849078d6b406478",
+    "kind": "data race (a slice is appended to and read without a lock)",
+    "summary": "models a data race on the event history of an early Docker server",
+    "found": "invariant \"no data race on srv.events\" violated",
+    "steps": 4,
+    "states": 9
+  },
+  {
+    "package": "mobycb324784",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/commit/b32478488ce6d373e44bb8a6c9cb986c773ad48e",
+    "kind": "data race (a field is read just after the lock that guards it is released)",
+    "summary": "models a data race in Docker's BytesPipe",
+    "found": "invariant \"no data race on bp.closeErr\" violated",
+    "steps": 17,
+    "states": 184
+  },
+  {
+    "package": "mobycb38cee9",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/commit/b38cee9f9c79d1f12001348303b78462d99664ed",
+    "kind": "order violation (a zero timer fires before the Stop that follows it)",
+    "summary": "models a timer that fires before it is stopped in Docker's events endpoint",
+    "found": "assertion failed: the stream ended on a deadline nobody asked for (mobycb38cee9.go:43)",
+    "steps": 4,
+    "states": 18
+  },
+  {
+    "package": "mobycc1ad02c",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/commit/c1ad02ccc8791b3c517aa37223d27792863cbf17",
+    "kind": "data race (a buffer is handed to another goroutine and then reused)",
+    "summary": "models a data race in the CloudWatch Logs mock used by Docker's awslogs driver tests",
+    "found": "invariant \"no data race on batch events\" violated",
+    "steps": 8,
+    "states": 13
+  },
+  {
+    "package": "mobycce9e9ff",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/commit/ce9e9ff4a101eec5632704003fae772e8762eb15",
+    "kind": "data race (handler goroutines share a counter and the loop variable)",
+    "summary": "models data races in the Docker daemon's shutdown signal handling",
+    "found": "invariant \"no data race on sig\" violated",
+    "steps": 4,
+    "states": 7
+  },
+  {
+    "package": "mobycd32f184",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/commit/d32f184696519f909d1db56a060b39f0a08b41c5",
+    "kind": "order violation that ends in a deadlock (a channel is used before the goroutine that creates it has run)",
+    "summary": "models a late initialisation in Docker's first port allocator",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 2,
+    "states": 4
+  },
+  {
+    "package": "mobyce5e62b9",
+    "project": "moby",
+    "upstream": "https://github.com/moby/moby/commit/e5e62b96ce0d4eb3934a386b07203830f55e07ce",
+    "kind": "data race (a locked map is handed out and iterated without the lock)",
+    "summary": "models a data race in Docker's exec command store",
+    "found": "invariant \"no data race on Store.commands\" violated",
+    "steps": 6,
+    "states": 18
+  },
+  {
+    "package": "serving2137",
+    "project": "serving",
+    "upstream": "https://github.com/knative/serving/pull/2137",
+    "kind": "deadlock (a test that assumed goroutines start in order)",
+    "summary": "models a deadlock in the tests of Knative Serving's request breaker",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 15,
+    "states": 89
+  },
+  {
+    "package": "serving3068",
+    "project": "serving",
+    "upstream": "https://github.com/knative/serving/pull/3068",
+    "kind": "send on closed channel",
+    "summary": "models a send on a closed channel fixed in Knative Serving",
+    "found": "panic in model: send on closed channel workCh",
+    "steps": 10,
+    "states": 18
+  },
+  {
+    "package": "serving3148",
+    "project": "serving",
+    "upstream": "https://github.com/knative/serving/pull/3148",
+    "kind": "data race",
+    "summary": "models a data race fixed in Knative Serving's revision controller tests",
+    "found": "invariant \"no data race on Fake.ReactionChain\" violated",
+    "steps": 5,
+    "states": 11
+  },
+  {
+    "package": "serving4908",
+    "project": "serving",
+    "upstream": "https://github.com/knative/serving/pull/4908",
+    "kind": "data race (logging through testing.T after the test finished)",
+    "summary": "models a data race fixed in Knative Serving's activator",
+    "found": "invariant \"no data race on testing.T\" violated",
+    "steps": 12,
+    "states": 337
+  },
+  {
+    "package": "serving5865",
+    "project": "serving",
+    "upstream": "https://github.com/knative/serving/pull/5865",
+    "kind": "send on closed channel",
+    "summary": "models a send on a closed channel fixed in Knative Serving's activator",
+    "found": "panic in model: send on closed channel destsCh",
+    "steps": 4,
+    "states": 13
+  },
+  {
+    "package": "serving6171",
+    "project": "serving",
+    "upstream": "https://github.com/knative/serving/pull/6171",
+    "kind": "data race (logging through testing.T after the test finished)",
+    "summary": "models a data race fixed in Knative Serving's activator tests",
+    "found": "invariant \"no data race on testing.T\" violated",
+    "steps": 4,
+    "states": 29
+  },
+  {
+    "package": "serving6472",
+    "project": "serving",
+    "upstream": "https://github.com/knative/serving/pull/6472",
+    "kind": "order violation (counter set after the work that decrements it was queued)",
+    "summary": "models an order violation fixed in Knative Serving's ingress status prober",
+    "found": "assertion failed: all 2 probes succeeded but the ingress was reported ready 0 times, pendingCount is 1 (serving6472.go:54)",
+    "steps": 15,
+    "states": 75
+  },
+  {
+    "package": "syncthing4829",
+    "project": "syncthing",
+    "upstream": "https://github.com/syncthing/syncthing/pull/4829",
+    "kind": "deadlock (a read lock requested while holding the write lock)",
+    "summary": "models a self-deadlock in Syncthing's NAT mapping code",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 4,
+    "states": 5
+  },
+  {
+    "package": "syncthing5795",
+    "project": "syncthing",
+    "upstream": "https://github.com/syncthing/syncthing/pull/5795",
+    "kind": "deadlock (a goroutine waiting for its own exit)",
+    "summary": "models a self-deadlock in Syncthing's protocol connection",
+    "found": "deadlock: no goroutine can make progress",
+    "steps": 3,
+    "states": 4
+  }
+]

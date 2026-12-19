@@ -1,0 +1,1343 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Real bugs · gotlaplus</title>
+<meta name="description" content="&lt;!--bugs:count--&gt; concurrency bugs that were reported and fixed in Kubernetes, Docker, etcd, CockroachDB, gRPC and other Go projects, each written as a model that the checker fails before the fix and passes after it.">
+<link rel="stylesheet" href="../style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c2410c'/%3E%3Cpath d='M9 22V10h14M16 10v12' stroke='%23fff' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../"><span class="mark">⊤</span>gotlaplus</a>
+  <nav>
+    <a href="../getting-started/">Docs</a>
+    <a href="../bugs/">Real bugs</a>
+    <a href="https://pkg.go.dev/github.com/cB-Sigma/gotlaplus/tla">API</a>
+    <a href="https://github.com/cB-Sigma/gotlaplus">GitHub</a>
+  </nav>
+</header>
+
+<div class="shell">
+  <aside class="side">
+    <details open>
+      <summary>Contents</summary>
+      
+      <p class="sec">Guide</p>
+      <ul>
+        <li><a href="../getting-started/">Getting started</a></li>
+        <li><a href="../writing-models/">Writing models</a></li>
+        <li><a href="../properties/">Properties</a></li>
+        <li><a href="../traces/">Traces and replay</a></li>
+        <li><a href="../examples/">Examples</a></li>
+        <li><a href="../bugs/" aria-current="page">Real bugs</a></li>
+        <li><a href="../agents/">With a coding agent</a></li>
+        
+      </ul>
+      
+      <p class="sec">Reference</p>
+      <ul>
+        <li><a href="../tlc/">TLC backend</a></li>
+        <li><a href="../options/">Options and results</a></li>
+        <li><a href="../errors/">Errors</a></li>
+        <li><a href="../limits/">What a pass means</a></li>
+        
+      </ul>
+      
+      <p class="sec">Internals</p>
+      <ul>
+        <li><a href="../how-it-works/">How it works</a></li>
+        
+      </ul>
+      
+    </details>
+  </aside>
+  <main class="doc">
+    <h1>Real bugs</h1>
+    <p class="lede">&lt;!--bugs:count--&gt; concurrency bugs that were reported and fixed in Kubernetes, Docker, etcd, CockroachDB, gRPC and other Go projects, each written as a model that the checker fails before the fix and passes after it.</p>
+    <p>The four <a href="../examples/">examples</a> are textbook problems. This page is the other kind of evidence: bugs that real projects shipped, noticed and fixed.</p>
+<h2 id="what-was-done">What was done</h2>
+<p>For each bug there is a package under <a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs"><code>examples/realbugs</code></a> with one function, <code>Model(fixed bool)</code>. With <code>fixed</code> false it is the design as it was before the upstream fix; with <code>fixed</code> true the upstream fix is applied. Each package has two tests:</p>
+<ul>
+<li>the checker must find a violation in the buggy model, and</li>
+<li>the fixed model must pass an exhaustive check.</li>
+</ul>
+<p>All 176 pairs hold, and CI runs them on every commit.</p>
+<table>
+<thead>
+<tr>
+<th>Project</th>
+<th>Bugs modelled</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="#kubernetes">Kubernetes</a></td>
+<td>45</td>
+</tr>
+<tr>
+<td><a href="#moby">Docker</a></td>
+<td>38</td>
+</tr>
+<tr>
+<td><a href="#cockroach">CockroachDB</a></td>
+<td>28</td>
+</tr>
+<tr>
+<td><a href="#etcd">etcd</a></td>
+<td>28</td>
+</tr>
+<tr>
+<td><a href="#grpc">gRPC-Go</a></td>
+<td>18</td>
+</tr>
+<tr>
+<td><a href="#istio">Istio</a></td>
+<td>7</td>
+</tr>
+<tr>
+<td><a href="#serving">Knative Serving</a></td>
+<td>7</td>
+</tr>
+<tr>
+<td><a href="#hugo">Hugo</a></td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="#syncthing">Syncthing</a></td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="#boltdb">BoltDB</a></td>
+<td>1</td>
+</tr>
+</tbody>
+</table>
+<p>The shortest failing schedule is about 6 steps on average and 25 at most. Nearly all of the models check in a few milliseconds; the slowest takes about a second and a half.</p>
+<h2 id="what-this-does-and-doesnt-show">What this does and doesn't show</h2>
+<p>These are <strong>known</strong> bugs. Nothing here was discovered by gotlaplus; the projects found and fixed them years ago. What the collection shows is narrower: when a bug of this kind is in a design, and the design is written down as a model, the checker finds it, and it does not raise a false alarm on the repaired design.</p>
+<p>The models are <strong>simplified</strong>. Each keeps the goroutines, locks, channels and ordering that the bug depends on and leaves the rest out, the same way a TLA+ spec would. They were written from the upstream fix commits and pull requests. Where a model abstracts something that matters (a timeout treated as &quot;may fire at any moment&quot;, a loop cut to two rounds), its doc comment says so.</p>
+<p>Some of these bugs are in the projects' <strong>tests</strong> rather than in shipped code: a test that raced with the code under test, or leaked a goroutine. They are real bugs that were really fixed, but they are a different thing from a production deadlock. Follow the upstream link on a row to see which it was.</p>
+<p>Three kinds of result appear:</p>
+<ul>
+<li><strong>deadlock</strong> and <strong>goroutine leak</strong>: some goroutine can never finish. The checker reports these without being told what to look for.</li>
+<li><strong>data race</strong>: two unsynchronised accesses to the same memory can overlap, at least one of them a write. The model marks the accesses, and the checker searches for a schedule where they overlap.</li>
+<li><strong>assertion failed</strong> and <strong>panic</strong>: an ordering produces a wrong result, a send on a closed channel, a double close, or a nil dereference.</li>
+</ul>
+<h2 id="where-the-list-comes-from">Where the list comes from</h2>
+<p>The bugs were collected by two academic studies, which did the hard work of finding and classifying them:</p>
+<ul>
+<li>Tu, Liu, Song and Zhang, <em>Understanding Real-World Concurrency Bugs in Go</em>, ASPLOS 2019.</li>
+<li>Yuan et al., <em>GoBench: A Benchmark Suite of Real-World Go Concurrency Bugs</em>, CGO 2021.</li>
+</ul>
+<p>The studies list more bugs than appear here. A bug was left out when the fix commit didn't say enough to model it without guessing, when it wasn't about goroutine interleaving (an OS thread issue, a 32-bit alignment problem), or when the upstream &quot;fix&quot; turned out not to remove the problem. Duplicates between the two studies are counted once.</p>
+<h2 id="the-list">The list</h2>
+<p>&quot;Steps&quot; is the length of the shortest schedule that reaches the bug.</p>
+<h2 id="kubernetes">Kubernetes</h2>
+<table>
+<thead>
+<tr>
+<th>Bug</th>
+<th>What went wrong</th>
+<th>Checker reports</th>
+<th>Steps</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/pull/10182">#10182</a></td>
+<td>a deadlock in the kubelet status manager (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes10182">model</a>)</td>
+<td>goroutine leak</td>
+<td>7</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/pull/11298">#11298</a></td>
+<td>a deadlock in the Mesos master election notifier that shipped in the Kubernetes contrib tree (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes11298">model</a>)</td>
+<td>deadlock</td>
+<td>9</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/pull/13058">#13058</a></td>
+<td>a WaitGroup misuse fixed in Kubernetes (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes13058">model</a>)</td>
+<td>panic</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/pull/13135">#13135</a></td>
+<td>a lock-order deadlock in the API server's storage Cacher (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes13135">model</a>)</td>
+<td>goroutine leak</td>
+<td>15</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/pull/1321">#1321</a></td>
+<td>a deadlock in the watch multiplexer (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes1321">model</a>)</td>
+<td>deadlock</td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/pull/25331">#25331</a></td>
+<td>a goroutine leak in the etcd3 watcher (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes25331">model</a>)</td>
+<td>deadlock</td>
+<td>6</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/pull/26980">#26980</a></td>
+<td>a deadlock in the shared informer's processorListener (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes26980">model</a>)</td>
+<td>deadlock</td>
+<td>10</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/pull/30872">#30872</a></td>
+<td>a lock-order deadlock in the federation controllers' federated informer (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes30872">model</a>)</td>
+<td>goroutine leak</td>
+<td>5</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/pull/38669">#38669</a></td>
+<td>a goroutine leak in the API server's watch cache (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes38669">model</a>)</td>
+<td>goroutine leak</td>
+<td>5</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/pull/39479">#39479</a></td>
+<td>a panic when the kubelet's pod killer is stopped (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes39479">model</a>)</td>
+<td>panic</td>
+<td>9</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/pull/49404">#49404</a></td>
+<td>a data race fixed in a Kubernetes test (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes49404">model</a>)</td>
+<td>data race on called</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/pull/5316">#5316</a></td>
+<td>a goroutine leak fixed in Kubernetes (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes5316">model</a>)</td>
+<td>goroutine leak</td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/pull/58107">#58107</a></td>
+<td>a deadlock in the resource quota controller's worker pool (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes58107">model</a>)</td>
+<td>deadlock</td>
+<td>3</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/pull/62464">#62464</a></td>
+<td>a deadlock in the kubelet CPU manager's in-memory state (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes62464">model</a>)</td>
+<td>goroutine leak</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/pull/6632">#6632</a></td>
+<td>a deadlock in the SPDY idle-timeout framer that Kubernetes vendored from docker/spdystream (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes6632">model</a>)</td>
+<td>goroutine leak</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/pull/70277">#70277</a></td>
+<td>a goroutine leak in wait.WaitFor (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes70277">model</a>)</td>
+<td>goroutine leak</td>
+<td>1</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/pull/70892">#70892</a></td>
+<td>a data race fixed in the Kubernetes scheduler (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes70892">model</a>)</td>
+<td>data race on results[0]</td>
+<td>12</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/pull/77796">#77796</a></td>
+<td>a data race fixed in a Kubernetes apiserver test (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes77796">model</a>)</td>
+<td>data race on watchersBuffer</td>
+<td>11</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/pull/79631">#79631</a></td>
+<td>a data race fixed in a Kubernetes scheduler test (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes79631">model</a>)</td>
+<td>data race on podBackoffQ</td>
+<td>12</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/pull/80284">#80284</a></td>
+<td>a data race fixed in the client-go exec credential plugin (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes80284">model</a>)</td>
+<td>data race on onRotate</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/pull/81091">#81091</a></td>
+<td>a data race fixed in a Kubernetes scheduler test (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes81091">model</a>)</td>
+<td>data race on numFilterCalled</td>
+<td>11</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/pull/81148">#81148</a></td>
+<td>a data race fixed in a Kubernetes scheduler test (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes81148">model</a>)</td>
+<td>data race on podInfo.Timestamp</td>
+<td>9</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/pull/82239">#82239</a></td>
+<td>a data race fixed in a Kubernetes persistent volume controller test (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes82239">model</a>)</td>
+<td>data race on test volume annotations</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/pull/82550">#82550</a></td>
+<td>a data race fixed in the Kubernetes AWS credential provider (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes82550">model</a>)</td>
+<td>data race on actualProvider</td>
+<td>7</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/pull/88331">#88331</a></td>
+<td>a data race fixed in Kubernetes scheduler tests (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes88331">model</a>)</td>
+<td>data race on podBackoffQ</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/pull/89164">#89164</a></td>
+<td>a data race fixed in a Kubernetes apiserver test (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes89164">model</a>)</td>
+<td>data race on watchersBuffer</td>
+<td>12</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/commit/04e2deeb287f7d60372ed853a75acfff3668cedc">04e2dee</a></td>
+<td>a deadlock in the Azure cloud provider's zone lookup (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc04e2dee">model</a>)</td>
+<td>deadlock</td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/commit/06082b1bdf4c9ff93e5acf33da49f0b091a47d3e">06082b1</a></td>
+<td>a misuse of sync.WaitGroup in the goroutine map used by the volume controllers (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc06082b1">model</a>)</td>
+<td>data race on pending operations</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/commit/1f78b0fc6fe497dc2bcee755cc28369756ac41d0">1f78b0f</a></td>
+<td>a data race in the kubelet's fake Docker client (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc1f78b0f">model</a>)</td>
+<td>data race on FakeDockerClient.called</td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/commit/214d0189113347a5475c227feff23330196613f5">214d018</a></td>
+<td>a self-deadlock in the network tester web server used by the Kubernetes e2e tests (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc214d018">model</a>)</td>
+<td>deadlock</td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/commit/2e02967acae23126402560a246bafc16d364a52d">2e02967</a></td>
+<td>a data race in the userspace proxy's Proxier (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc2e02967">model</a>)</td>
+<td>data race on Proxier.serviceMap</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/commit/345f875c51c0acd909f206b855d158b8e3adbbb3">345f875</a></td>
+<td>a race in the kube-aggregator proxy upgrade test (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc345f875">model</a>)</td>
+<td>assertion failed</td>
+<td>5</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/commit/3c345abafd024853d8ff0fb332db6076cfc610c5">3c345ab</a></td>
+<td>a data race in the attach/detach reconciler tests (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc3c345ab">model</a>)</td>
+<td>data race on FakeVolumePlugin.Attachers</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/commit/5cc841a337fe2a8bcfe29450a6bc4650d9e348c2">5cc841a</a></td>
+<td>a deadlock in the scheduler's equivalence cache handling (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc5cc841a">model</a>)</td>
+<td>deadlock</td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/commit/62055090b491e971bf24b69ef54a83ca0f93b8fd">6205509</a></td>
+<td>an order violation in the replication controller's watch test (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc6205509">model</a>)</td>
+<td>assertion failed</td>
+<td>1</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/commit/6d8f2dddec9b2693fce1488c61fd60e3b2212ded">6d8f2dd</a></td>
+<td>a data race in the federation cluster controller (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc6d8f2dd">model</a>)</td>
+<td>data race on clusterKubeClientMap</td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/commit/79d3d795b512de861c01847fe75c4fc43d2d4f2d">79d3d79</a></td>
+<td>a race in the ResourceConsumer used by the autoscaling e2e tests (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc79d3d79">model</a>)</td>
+<td>assertion failed</td>
+<td>5</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/commit/842f15c3c62a510f3b1718bf1f086b8951533999">842f15c</a></td>
+<td>a race in wait.JitterUntil (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc842f15c">model</a>)</td>
+<td>assertion failed</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/commit/991674380b7773d73afaeafeac6242bf3b6e6001">9916743</a></td>
+<td>a goroutine leak in the client cache Reflector (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc9916743">model</a>)</td>
+<td>goroutine leak</td>
+<td>1</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/commit/9a2089adc8b60e9a33ca59cdc931e21d956f1ff8">9a2089a</a></td>
+<td>a deadlock in the kubelet status manager when the status of a deleted pod is synced (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc9a2089a">model</a>)</td>
+<td>goroutine leak</td>
+<td>8</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/commit/9b00b7ef354725ffa57b3087c8add1990183f205">9b00b7e</a></td>
+<td>a deadlock in the mock pod ListWatch used by the Mesos scheduler tests in the Kubernetes contrib tree (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc9b00b7e">model</a>)</td>
+<td>deadlock</td>
+<td>1</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/commit/aa808a650585daf17dcbcd13d4d68e7398d4dfd9">aa808a6</a></td>
+<td>a race in the kubelet's SyncManifests (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetescaa808a6">model</a>)</td>
+<td>assertion failed</td>
+<td>6</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/commit/d3639aff7397dd0f0d3553b82043401ff834a356">d3639af</a></td>
+<td>a deadlock in the API server's watch cache (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetescd3639af">model</a>)</td>
+<td>deadlock</td>
+<td>6</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/commit/de1f246e891fd6794185373f3d3722f80e1048d5">de1f246</a></td>
+<td>a data race on the kubelet's global capabilities (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetescde1f246">model</a>)</td>
+<td>data race on capabilities</td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="https://github.com/kubernetes/kubernetes/commit/e3311aa93ac6c3ad89d648129fc351aa5eae1e5a">e3311aa</a></td>
+<td>a data race in the etcd watcher of the API server's storage layer (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesce3311aa">model</a>)</td>
+<td>data race on etcdWatcher.cancel</td>
+<td>3</td>
+</tr>
+</tbody>
+</table>
+<h2 id="moby">Docker</h2>
+<table>
+<thead>
+<tr>
+<th>Bug</th>
+<th>What went wrong</th>
+<th>Checker reports</th>
+<th>Steps</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/moby/moby/pull/17176">#17176</a></td>
+<td>a missing unlock in Docker's devicemapper driver (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby17176">model</a>)</td>
+<td>deadlock</td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/pull/18412">#18412</a></td>
+<td>a data race fixed in Docker's integration test helpers (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby18412">model</a>)</td>
+<td>data race on exitCode result</td>
+<td>3</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/pull/21233">#21233</a></td>
+<td>a test in Docker's transfer manager that hung instead of failing (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby21233">model</a>)</td>
+<td>deadlock</td>
+<td>22</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/pull/22941">#22941</a></td>
+<td>a data race fixed in a Docker daemon test (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby22941">model</a>)</td>
+<td>data race on loop variable pair</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/pull/25384">#25384</a></td>
+<td>a misplaced WaitGroup.Wait in Docker's plugin manager (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby25384">model</a>)</td>
+<td>deadlock</td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/pull/27037">#27037</a></td>
+<td>a data race fixed in a Docker integration test (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby27037">model</a>)</td>
+<td>data race on loop variable i</td>
+<td>7</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/pull/27782">#27782</a></td>
+<td>a deadlock between Docker's JSON log follower and the fsnotify watcher it uses (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby27782">model</a>)</td>
+<td>goroutine leak</td>
+<td>10</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/pull/28462">#28462</a></td>
+<td>a deadlock between Docker's health check monitor and a container state change (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby28462">model</a>)</td>
+<td>deadlock</td>
+<td>3</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/pull/29733">#29733</a></td>
+<td>a lost activation in Docker's v1 plugin registry (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby29733">model</a>)</td>
+<td>goroutine leak</td>
+<td>8</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/pull/30408">#30408</a></td>
+<td>a wait for a plugin activation that had failed (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby30408">model</a>)</td>
+<td>deadlock</td>
+<td>9</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/pull/33293">#33293</a></td>
+<td>a self-inflicted blocked send in Docker's client (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby33293">model</a>)</td>
+<td>deadlock</td>
+<td>1</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/pull/33781">#33781</a></td>
+<td>a goroutine leak in Docker's health check monitor (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby33781">model</a>)</td>
+<td>goroutine leak</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/pull/36114">#36114</a></td>
+<td>a double lock in Docker's LCOW graph driver (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby36114">model</a>)</td>
+<td>deadlock</td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/pull/4395">#4395</a></td>
+<td>a goroutine leak in Docker's utils.Go helper (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby4395">model</a>)</td>
+<td>goroutine leak</td>
+<td>1</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/pull/4951">#4951</a></td>
+<td>a lock order deadlock in Docker's devicemapper driver (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby4951">model</a>)</td>
+<td>goroutine leak</td>
+<td>5</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/pull/7559">#7559</a></td>
+<td>a missing unlock in Docker's userland UDP proxy (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby7559">model</a>)</td>
+<td>deadlock</td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/commit/03ea2166b66632ee7cdd824d7acd87b15c9bccb2">03ea216</a></td>
+<td>a self-deadlock in Docker's &quot;ps&quot; exited filter (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc03ea216">model</a>)</td>
+<td>deadlock</td>
+<td>6</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/commit/0d9e54367f7bf7da9670de723d533eaa920868c8">0d9e543</a></td>
+<td>a self-deadlock in an early Docker's Container.Stop (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc0d9e543">model</a>)</td>
+<td>deadlock</td>
+<td>3</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/commit/27b060492c483d61b76f18a529c94a71fdfc5312">27b0604</a></td>
+<td>a double close in the event helpers of Docker's integration tests (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc27b0604">model</a>)</td>
+<td>panic</td>
+<td>3</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/commit/2d21996eec8d3e6100f19fa0d0fa7adad25285ca">2d21996</a></td>
+<td>a data race in Docker's volume store (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc2d21996">model</a>)</td>
+<td>data race on volumeStore.vols</td>
+<td>5</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/commit/3037e4f7c4eec06cf3a5afca6f58ec58b4bdd63e">3037e4f</a></td>
+<td>a goroutine leak in Docker's v2 image pull (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc3037e4f">model</a>)</td>
+<td>goroutine leak</td>
+<td>3</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/commit/378f0657f963fa6c854643571e4fe83628466c01">378f065</a></td>
+<td>a double close in Docker's log copier and log watcher (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc378f065">model</a>)</td>
+<td>panic</td>
+<td>7</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/commit/37addf0a50ccba51630368c6ed09eb08166d6f48">37addf0</a></td>
+<td>a self-deadlock in Docker's network connect and disconnect operations (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc37addf0">model</a>)</td>
+<td>deadlock</td>
+<td>3</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/commit/46b1194d996f6535e657bcb88428303305d3fe68">46b1194</a></td>
+<td>an atomicity violation in Docker's signal trap (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc46b1194">model</a>)</td>
+<td>assertion failed</td>
+<td>13</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/commit/4d009084de8cad94a180130eb57efa2a98df6d98">4d00908</a></td>
+<td>a self-deadlock in Docker's plugin manager at shutdown (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc4d00908">model</a>)</td>
+<td>deadlock</td>
+<td>8</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/commit/4e262f63876018ca78d54a98eee3f533352b0ac9">4e262f6</a></td>
+<td>a lost stdin close event in Docker's containerd client (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc4e262f6">model</a>)</td>
+<td>assertion failed</td>
+<td>6</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/commit/52c0f36f7b7aa794932fa41dfe50dc85f78e6146">52c0f36</a></td>
+<td>a send on a closed channel in Docker's journald log reader (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc52c0f36">model</a>)</td>
+<td>panic</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/commit/58befe3081726ef74ea09198cd9488fb42c51f51">58befe3</a></td>
+<td>a deadlock in an early Docker's CmdStream (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc58befe3">model</a>)</td>
+<td>deadlock</td>
+<td>1</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/commit/8f6a14452dfd88aedc8ac9577a98c38a555baadc">8f6a144</a></td>
+<td>a lost activation in Docker's API server (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc8f6a144">model</a>)</td>
+<td>goroutine leak</td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/commit/985175fd8f8f662d5067bd62a89330e9a437375c">985175f</a></td>
+<td>a broken waiter count in Docker's named locker (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc985175f">model</a>)</td>
+<td>assertion failed</td>
+<td>25</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/commit/ab533f06510a14a023c056604f9520741073acd3">ab533f0</a></td>
+<td>a data race in the test logger used by Docker's log copier test (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobycab533f0">model</a>)</td>
+<td>data race on json.Encoder</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/commit/abfdaca3f86d7951693697fbd849078d6b406478">abfdaca</a></td>
+<td>a data race on the event history of an early Docker server (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobycabfdaca">model</a>)</td>
+<td>data race on srv.events</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/commit/b32478488ce6d373e44bb8a6c9cb986c773ad48e">b324784</a></td>
+<td>a data race in Docker's BytesPipe (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobycb324784">model</a>)</td>
+<td>data race on bp.closeErr</td>
+<td>17</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/commit/b38cee9f9c79d1f12001348303b78462d99664ed">b38cee9</a></td>
+<td>a timer that fires before it is stopped in Docker's events endpoint (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobycb38cee9">model</a>)</td>
+<td>assertion failed</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/commit/c1ad02ccc8791b3c517aa37223d27792863cbf17">c1ad02c</a></td>
+<td>a data race in the CloudWatch Logs mock used by Docker's awslogs driver tests (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobycc1ad02c">model</a>)</td>
+<td>data race on batch events</td>
+<td>8</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/commit/ce9e9ff4a101eec5632704003fae772e8762eb15">ce9e9ff</a></td>
+<td>data races in the Docker daemon's shutdown signal handling (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobycce9e9ff">model</a>)</td>
+<td>data race on sig</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/commit/d32f184696519f909d1db56a060b39f0a08b41c5">d32f184</a></td>
+<td>a late initialisation in Docker's first port allocator (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobycd32f184">model</a>)</td>
+<td>deadlock</td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="https://github.com/moby/moby/commit/e5e62b96ce0d4eb3934a386b07203830f55e07ce">e5e62b9</a></td>
+<td>a data race in Docker's exec command store (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyce5e62b9">model</a>)</td>
+<td>data race on Store.commands</td>
+<td>6</td>
+</tr>
+</tbody>
+</table>
+<h2 id="cockroach">CockroachDB</h2>
+<table>
+<thead>
+<tr>
+<th>Bug</th>
+<th>What went wrong</th>
+<th>Checker reports</th>
+<th>Steps</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/pull/10214">#10214</a></td>
+<td>a lock-order deadlock fixed in CockroachDB (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach10214">model</a>)</td>
+<td>goroutine leak</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/pull/1055">#1055</a></td>
+<td>a shutdown deadlock fixed in CockroachDB's Stopper (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach1055">model</a>)</td>
+<td>deadlock</td>
+<td>6</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/pull/10790">#10790</a></td>
+<td>a goroutine leak fixed in CockroachDB (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach10790">model</a>)</td>
+<td>goroutine leak</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/pull/13197">#13197</a></td>
+<td>a goroutine leak fixed in CockroachDB's tests (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach13197">model</a>)</td>
+<td>goroutine leak</td>
+<td>0</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/pull/13755">#13755</a></td>
+<td>a goroutine leak fixed in CockroachDB's tests (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach13755">model</a>)</td>
+<td>goroutine leak</td>
+<td>1</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/pull/1462">#1462</a></td>
+<td>a shutdown deadlock fixed in CockroachDB's multiraft tests (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach1462">model</a>)</td>
+<td>deadlock</td>
+<td>10</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/pull/16167">#16167</a></td>
+<td>a read-lock deadlock fixed in CockroachDB's SQL executor (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach16167">model</a>)</td>
+<td>deadlock</td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/pull/18101">#18101</a></td>
+<td>a goroutine leak fixed in CockroachDB's RESTORE (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach18101">model</a>)</td>
+<td>goroutine leak</td>
+<td>5</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/pull/2448">#2448</a></td>
+<td>a deadlock between two event loops fixed in CockroachDB (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach2448">model</a>)</td>
+<td>deadlock</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/pull/24808">#24808</a></td>
+<td>a startup deadlock fixed in CockroachDB's compactor (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach24808">model</a>)</td>
+<td>deadlock</td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/pull/25456">#25456</a></td>
+<td>a blocking bug fixed in CockroachDB's consistency queue (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach25456">model</a>)</td>
+<td>deadlock</td>
+<td>1</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/pull/35073">#35073</a></td>
+<td>a blocked producer fixed in CockroachDB's DistSQL outbox (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach35073">model</a>)</td>
+<td>goroutine leak</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/pull/35501">#35501</a></td>
+<td>a loop variable race fixed in CockroachDB (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach35501">model</a>)</td>
+<td>data race on loop variable c</td>
+<td>5</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/pull/35931">#35931</a></td>
+<td>a deadlock during flow cancellation fixed in CockroachDB's DistSQL (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach35931">model</a>)</td>
+<td>deadlock</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/pull/3710">#3710</a></td>
+<td>a read-lock deadlock fixed in CockroachDB's store (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach3710">model</a>)</td>
+<td>goroutine leak</td>
+<td>3</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/pull/4407">#4407</a></td>
+<td>a WaitGroup misuse fixed in CockroachDB (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach4407">model</a>)</td>
+<td>assertion failed</td>
+<td>8</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/pull/584">#584</a></td>
+<td>a missing unlock fixed in CockroachDB's gossip (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach584">model</a>)</td>
+<td>goroutine leak</td>
+<td>5</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/pull/6181">#6181</a></td>
+<td>a read-lock deadlock fixed in CockroachDB's range descriptor cache (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach6181">model</a>)</td>
+<td>deadlock</td>
+<td>8</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/pull/7504">#7504</a></td>
+<td>a lock-order deadlock fixed in CockroachDB's table lease manager (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach7504">model</a>)</td>
+<td>deadlock</td>
+<td>8</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/pull/9935">#9935</a></td>
+<td>a self-deadlock fixed in CockroachDB's logging package (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach9935">model</a>)</td>
+<td>deadlock</td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/commit/0a373bf1c1761d3ed1b18a58b9007161ac1d84ab">0a373bf</a></td>
+<td>a data race fixed in CockroachDB's transaction coordinator (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroachc0a373bf">model</a>)</td>
+<td>data race on intent spans</td>
+<td>5</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/commit/13b7170638509279be231aa23c714c91635e9ac6">13b7170</a></td>
+<td>a data race fixed in CockroachDB's gossip tests (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroachc13b7170">model</a>)</td>
+<td>data race on testStorage.info</td>
+<td>7</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/commit/2e360787f013010f39ee0804c772d216d546772e">2e36078</a></td>
+<td>a shutdown race fixed in CockroachDB's RPC context (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroachc2e36078">model</a>)</td>
+<td>assertion failed</td>
+<td>8</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/commit/380e8e1dcee91861a8a96aa6a0600c1d8500c902">380e8e1</a></td>
+<td>a data race fixed in CockroachDB's range statistics (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroachc380e8e1">model</a>)</td>
+<td>data race on rangeStats.MVCCStats</td>
+<td>5</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/commit/38dfe4326de2a1c4d2881f227b94923017d95ce7">38dfe43</a></td>
+<td>a data race fixed in CockroachDB's storage tests (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroachc38dfe43">model</a>)</td>
+<td>data race on TestingCommandFilter</td>
+<td>3</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/commit/81e5855770d4f80dd9919278049aee5cb4afe47c">81e5855</a></td>
+<td>a data race fixed in CockroachDB's node startup (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroachc81e5855">model</a>)</td>
+<td>data race on socketResolver.exhausted</td>
+<td>3</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/commit/d5a604c99d9e9741f7f2242de204abde1b47c2d9">d5a604c</a></td>
+<td>a data race fixed in CockroachDB's BACKUP (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroachcd5a604c">model</a>)</td>
+<td>data race on mu.files</td>
+<td>12</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cockroachdb/cockroach/commit/e9631ff35d1418bd9cb18e56e3180bd195c64f89">e9631ff</a></td>
+<td>a data race fixed in CockroachDB's system config (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroachce9631ff">model</a>)</td>
+<td>data race on ZoneConfigHook</td>
+<td>3</td>
+</tr>
+</tbody>
+</table>
+<h2 id="etcd">etcd</h2>
+<table>
+<thead>
+<tr>
+<th>Bug</th>
+<th>What went wrong</th>
+<th>Checker reports</th>
+<th>Steps</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/pull/10492">#10492</a></td>
+<td>a self-deadlock in the etcd lessor (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcd10492">model</a>)</td>
+<td>deadlock</td>
+<td>8</td>
+</tr>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/pull/3077">#3077</a></td>
+<td>a data race on start-up fixed in etcd (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcd3077">model</a>)</td>
+<td>data race on raftNode.stopped/done</td>
+<td>3</td>
+</tr>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/pull/4876">#4876</a></td>
+<td>a data race on a package variable fixed in etcd (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcd4876">model</a>)</td>
+<td>data race on ProgressReportInterval</td>
+<td>3</td>
+</tr>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/pull/5509">#5509</a></td>
+<td>a leaked read lock in the etcd v3 client (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcd5509">model</a>)</td>
+<td>deadlock</td>
+<td>10</td>
+</tr>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/pull/6708">#6708</a></td>
+<td>a self-deadlock in the etcd v2 HTTP client (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcd6708">model</a>)</td>
+<td>deadlock</td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/pull/6857">#6857</a></td>
+<td>a hang in raft's Node.Status after Stop (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcd6857">model</a>)</td>
+<td>goroutine leak</td>
+<td>3</td>
+</tr>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/pull/6873">#6873</a></td>
+<td>a deadlock when stopping the gRPC proxy's watch broadcasts (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcd6873">model</a>)</td>
+<td>deadlock</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/pull/7443">#7443</a></td>
+<td>a deadlock between etcd's client balancer and gRPC's address watcher (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcd7443">model</a>)</td>
+<td>deadlock</td>
+<td>21</td>
+</tr>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/pull/7492">#7492</a></td>
+<td>a deadlock between etcd's simple-token store and its TTL keeper (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcd7492">model</a>)</td>
+<td>deadlock</td>
+<td>12</td>
+</tr>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/pull/7902">#7902</a></td>
+<td>a deadlock in etcd's election stress runner (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcd7902">model</a>)</td>
+<td>deadlock</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/pull/8194">#8194</a></td>
+<td>a data race between two tests fixed in etcd (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcd8194">model</a>)</td>
+<td>data race on leaseRevokeRate</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/pull/9446">#9446</a></td>
+<td>a data race during defragmentation fixed in etcd (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcd9446">model</a>)</td>
+<td>data race on readTx.buf</td>
+<td>12</td>
+</tr>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/commit/0b77b42cad99623940c93c5d3b80503de665c198">0b77b42</a></td>
+<td>a data race on the leader fields of etcd's standby mode (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdc0b77b42">model</a>)</td>
+<td>data race on standby.leader and leaderAddr</td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/commit/2c83362e63e6b796ea988442483673056c567455">2c83362</a></td>
+<td>a data race in the reconnection logic of etcd's v3 KV client (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdc2c83362">model</a>)</td>
+<td>data race on kv.conn</td>
+<td>7</td>
+</tr>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/commit/2e59635bea6a105581087bb93f68186f35cb0263">2e59635</a></td>
+<td>a WaitGroup misuse in an early etcd peer sender (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdc2e59635">model</a>)</td>
+<td>assertion failed</td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/commit/3edd36315d1f57c76deed13b5aacfa6403ff4dc0">3edd363</a></td>
+<td>a data race on the revision of etcd's auth store (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdc3edd363">model</a>)</td>
+<td>data race on authStore.revision</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/commit/5ee85bea7ca62fe4bf4ab5866ff9862abb42a6bc">5ee85be</a></td>
+<td>a data race on the progress map of etcd's watch server (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdc5ee85be">model</a>)</td>
+<td>data race on serverWatchStream.progress</td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/commit/7adb765660aa7548017583bcb338c5398c7c6fca">7adb765</a></td>
+<td>a WaitGroup misuse in an early etcd peer (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdc7adb765">model</a>)</td>
+<td>assertion failed</td>
+<td>3</td>
+</tr>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/commit/7b7feb46fcf13da75f93797740ffc6034bb585ff">7b7feb4</a></td>
+<td>a goroutine leak in etcd's lease HTTP client (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdc7b7feb4">model</a>)</td>
+<td>goroutine leak</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/commit/91ff6f30b50a14158ec10cdd24836d775a336f52">91ff6f3</a></td>
+<td>a self-deadlock in the etcd gRPC proxy's watch broadcast (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdc91ff6f3">model</a>)</td>
+<td>deadlock</td>
+<td>3</td>
+</tr>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/commit/ae062a0825a4100d0cf9ac7c8bb0fa1ca69c6814">ae062a0</a></td>
+<td>a self-deadlock in the etcd v2 HTTP client (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdcae062a0">model</a>)</td>
+<td>deadlock</td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/commit/b2a15ec327ead1caf6d6983092dae17e09c88dd1">b2a15ec</a></td>
+<td>a deadlock in etcd's expect helper on macOS (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdcb2a15ec">model</a>)</td>
+<td>deadlock</td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/commit/b7cf2385e6874d07f32f183007e50f4448b7e3a2">b7cf238</a></td>
+<td>a deadlock in etcd's raftexample (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdcb7cf238">model</a>)</td>
+<td>deadlock</td>
+<td>1</td>
+</tr>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/commit/cb9a3e04b141d150a370f1e6329428b621742041">cb9a3e0</a></td>
+<td>a goroutine leak in the etcd v2 HTTP client (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdccb9a3e0">model</a>)</td>
+<td>goroutine leak</td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/commit/d21d2e6624bc5400e52baa45804668f5f9b6a161">d21d2e6</a></td>
+<td>a deadlock when closing an etcd v3 client whose connection is broken (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdcd21d2e6">model</a>)</td>
+<td>deadlock</td>
+<td>3</td>
+</tr>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/commit/d7a027e476130efded2005f0b381cd5b283d2978">d7a027e</a></td>
+<td>a data race on events handed out by etcd's v2 store watcher hub (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdcd7a027e">model</a>)</td>
+<td>data race on event in history</td>
+<td>7</td>
+</tr>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/commit/e129223dbebaa5a13b9564dea27fdcd5bbebb317">e129223</a></td>
+<td>a panic when etcd's v3 client resumes a watch after reconnecting (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdce129223">model</a>)</td>
+<td>panic</td>
+<td>6</td>
+</tr>
+<tr>
+<td><a href="https://github.com/etcd-io/etcd/commit/fb12a4e412fee79c8c59277f7e49d5cca5ed901f">fb12a4e</a></td>
+<td>a self-deadlock in etcd's backend batch transaction (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdcfb12a4e">model</a>)</td>
+<td>deadlock</td>
+<td>5</td>
+</tr>
+</tbody>
+</table>
+<h2 id="grpc">gRPC-Go</h2>
+<table>
+<thead>
+<tr>
+<th>Bug</th>
+<th>What went wrong</th>
+<th>Checker reports</th>
+<th>Steps</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/grpc/grpc-go/pull/1275">#1275</a></td>
+<td>a stream reader left blocked by CloseStream in grpc-go's HTTP/2 client transport (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc1275">model</a>)</td>
+<td>goroutine leak</td>
+<td>1</td>
+</tr>
+<tr>
+<td><a href="https://github.com/grpc/grpc-go/pull/1353">#1353</a></td>
+<td>a deadlock between grpc-go's round-robin balancer and the client connection's address watcher (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc1353">model</a>)</td>
+<td>goroutine leak</td>
+<td>5</td>
+</tr>
+<tr>
+<td><a href="https://github.com/grpc/grpc-go/pull/1424">#1424</a></td>
+<td>a goroutine leak in grpc-go's DialContext (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc1424">model</a>)</td>
+<td>goroutine leak</td>
+<td>3</td>
+</tr>
+<tr>
+<td><a href="https://github.com/grpc/grpc-go/pull/1460">#1460</a></td>
+<td>a deadlock in grpc-go's client keepalive (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc1460">model</a>)</td>
+<td>deadlock</td>
+<td>15</td>
+</tr>
+<tr>
+<td><a href="https://github.com/grpc/grpc-go/pull/1546">#1546</a></td>
+<td>concurrent WriteStatus calls closing a channel twice in grpc-go's http.Handler based server transport (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc1546">model</a>)</td>
+<td>panic</td>
+<td>9</td>
+</tr>
+<tr>
+<td><a href="https://github.com/grpc/grpc-go/pull/1687">#1687</a></td>
+<td>a send on a closed channel fixed in gRPC-Go (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc1687">model</a>)</td>
+<td>panic</td>
+<td>5</td>
+</tr>
+<tr>
+<td><a href="https://github.com/grpc/grpc-go/pull/1688">#1688</a></td>
+<td>a data race on the sub-connection set of grpc-go's balancer wrapper (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc1688">model</a>)</td>
+<td>data race on ccb.subConns</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/grpc/grpc-go/pull/1814">#1814</a></td>
+<td>a data race on a client stream's compression field in grpc-go's HTTP/2 client transport (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc1814">model</a>)</td>
+<td>data race on s.recvCompress</td>
+<td>9</td>
+</tr>
+<tr>
+<td><a href="https://github.com/grpc/grpc-go/pull/1859">#1859</a></td>
+<td>transport send quota that is lost when a write fails half way, in grpc-go's HTTP/2 transport (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc1859">model</a>)</td>
+<td>goroutine leak</td>
+<td>5</td>
+</tr>
+<tr>
+<td><a href="https://github.com/grpc/grpc-go/pull/2371">#2371</a></td>
+<td>a nil pointer dereference fixed in gRPC-Go (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc2371">model</a>)</td>
+<td>panic</td>
+<td>10</td>
+</tr>
+<tr>
+<td><a href="https://github.com/grpc/grpc-go/pull/3017">#3017</a></td>
+<td>a mutex that is never released in grpclb's sub-connection cache (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc3017">model</a>)</td>
+<td>deadlock</td>
+<td>12</td>
+</tr>
+<tr>
+<td><a href="https://github.com/grpc/grpc-go/pull/3090">#3090</a></td>
+<td>a data race in resolver set-up fixed in gRPC-Go (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc3090">model</a>)</td>
+<td>data race on ccr.resolver</td>
+<td>6</td>
+</tr>
+<tr>
+<td><a href="https://github.com/grpc/grpc-go/pull/660">#660</a></td>
+<td>a goroutine leak in grpc-go's benchmark client (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc660">model</a>)</td>
+<td>goroutine leak</td>
+<td>3</td>
+</tr>
+<tr>
+<td><a href="https://github.com/grpc/grpc-go/pull/795">#795</a></td>
+<td>a self-deadlock in grpc-go's Server.GracefulStop (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc795">model</a>)</td>
+<td>deadlock</td>
+<td>6</td>
+</tr>
+<tr>
+<td><a href="https://github.com/grpc/grpc-go/pull/862">#862</a></td>
+<td>a goroutine leak in grpc-go's DialContext (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc862">model</a>)</td>
+<td>goroutine leak</td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="https://github.com/grpc/grpc-go/commit/0be94ab3f591b9b6ba5b3c5702c0701e92b4bc28">0be94ab</a></td>
+<td>a data race on the transport field of grpc-go's client connection (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpcc0be94ab">model</a>)</td>
+<td>data race on cc.transport</td>
+<td>12</td>
+</tr>
+<tr>
+<td><a href="https://github.com/grpc/grpc-go/commit/47fc4a2936669af9ec8f851be845f2d4c7bcca18">47fc4a2</a></td>
+<td>a goroutine leak in grpc-go's NewClientStream (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpcc47fc4a2">model</a>)</td>
+<td>goroutine leak</td>
+<td>2</td>
+</tr>
+<tr>
+<td><a href="https://github.com/grpc/grpc-go/commit/9df0e935c037988e64e30498b6ecf3c7a99411a2">9df0e93</a></td>
+<td>a data race on the stream quota pool of grpc-go's HTTP/2 client transport (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpcc9df0e93">model</a>)</td>
+<td>data race on t.streamsQuota</td>
+<td>8</td>
+</tr>
+</tbody>
+</table>
+<h2 id="istio">Istio</h2>
+<table>
+<thead>
+<tr>
+<th>Bug</th>
+<th>What went wrong</th>
+<th>Checker reports</th>
+<th>Steps</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/istio/istio/pull/16224">#16224</a></td>
+<td>a deadlock in an Istio config monitor test (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/istio16224">model</a>)</td>
+<td>deadlock</td>
+<td>3</td>
+</tr>
+<tr>
+<td><a href="https://github.com/istio/istio/pull/16742">#16742</a></td>
+<td>a data race fixed in Istio's Pilot (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/istio16742">model</a>)</td>
+<td>data race on modelNode.WorkloadLabels</td>
+<td>8</td>
+</tr>
+<tr>
+<td><a href="https://github.com/istio/istio/pull/17860">#17860</a></td>
+<td>a stall in the Istio pilot agent's Envoy restart logic (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/istio17860">model</a>)</td>
+<td>deadlock</td>
+<td>9</td>
+</tr>
+<tr>
+<td><a href="https://github.com/istio/istio/pull/18454">#18454</a></td>
+<td>a timer reset that blocks for ever in Galley's publishing strategy (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/istio18454">model</a>)</td>
+<td>goroutine leak</td>
+<td>10</td>
+</tr>
+<tr>
+<td><a href="https://github.com/istio/istio/pull/8144">#8144</a></td>
+<td>a data race fixed in Istio's TTL cache test (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/istio8144">model</a>)</td>
+<td>data race on callbackRecorder.callbacks</td>
+<td>7</td>
+</tr>
+<tr>
+<td><a href="https://github.com/istio/istio/pull/8214">#8214</a></td>
+<td>a data race fixed in Istio's LRU cache (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/istio8214">model</a>)</td>
+<td>data race on lruCache.stats</td>
+<td>15</td>
+</tr>
+<tr>
+<td><a href="https://github.com/istio/istio/pull/8967">#8967</a></td>
+<td>a data race fixed in Galley's file system source (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/istio8967">model</a>)</td>
+<td>data race on fsSource.donec</td>
+<td>4</td>
+</tr>
+</tbody>
+</table>
+<h2 id="serving">Knative Serving</h2>
+<table>
+<thead>
+<tr>
+<th>Bug</th>
+<th>What went wrong</th>
+<th>Checker reports</th>
+<th>Steps</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/knative/serving/pull/2137">#2137</a></td>
+<td>a deadlock in the tests of Knative Serving's request breaker (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/serving2137">model</a>)</td>
+<td>deadlock</td>
+<td>15</td>
+</tr>
+<tr>
+<td><a href="https://github.com/knative/serving/pull/3068">#3068</a></td>
+<td>a send on a closed channel fixed in Knative Serving (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/serving3068">model</a>)</td>
+<td>panic</td>
+<td>10</td>
+</tr>
+<tr>
+<td><a href="https://github.com/knative/serving/pull/3148">#3148</a></td>
+<td>a data race fixed in Knative Serving's revision controller tests (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/serving3148">model</a>)</td>
+<td>data race on Fake.ReactionChain</td>
+<td>5</td>
+</tr>
+<tr>
+<td><a href="https://github.com/knative/serving/pull/4908">#4908</a></td>
+<td>a data race fixed in Knative Serving's activator (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/serving4908">model</a>)</td>
+<td>data race on testing.T</td>
+<td>12</td>
+</tr>
+<tr>
+<td><a href="https://github.com/knative/serving/pull/5865">#5865</a></td>
+<td>a send on a closed channel fixed in Knative Serving's activator (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/serving5865">model</a>)</td>
+<td>panic</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/knative/serving/pull/6171">#6171</a></td>
+<td>a data race fixed in Knative Serving's activator tests (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/serving6171">model</a>)</td>
+<td>data race on testing.T</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/knative/serving/pull/6472">#6472</a></td>
+<td>an order violation fixed in Knative Serving's ingress status prober (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/serving6472">model</a>)</td>
+<td>assertion failed</td>
+<td>15</td>
+</tr>
+</tbody>
+</table>
+<h2 id="hugo">Hugo</h2>
+<table>
+<thead>
+<tr>
+<th>Bug</th>
+<th>What went wrong</th>
+<th>Checker reports</th>
+<th>Steps</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/gohugoio/hugo/pull/3251">#3251</a></td>
+<td>a deadlock in Hugo's getJSON/getCSV remote fetch (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/hugo3251">model</a>)</td>
+<td>deadlock</td>
+<td>9</td>
+</tr>
+<tr>
+<td><a href="https://github.com/gohugoio/hugo/pull/5379">#5379</a></td>
+<td>a deadlock in Hugo's page content initialisation (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/hugo5379">model</a>)</td>
+<td>deadlock</td>
+<td>7</td>
+</tr>
+</tbody>
+</table>
+<h2 id="syncthing">Syncthing</h2>
+<table>
+<thead>
+<tr>
+<th>Bug</th>
+<th>What went wrong</th>
+<th>Checker reports</th>
+<th>Steps</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/syncthing/syncthing/pull/4829">#4829</a></td>
+<td>a self-deadlock in Syncthing's NAT mapping code (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/syncthing4829">model</a>)</td>
+<td>deadlock</td>
+<td>4</td>
+</tr>
+<tr>
+<td><a href="https://github.com/syncthing/syncthing/pull/5795">#5795</a></td>
+<td>a self-deadlock in Syncthing's protocol connection (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/syncthing5795">model</a>)</td>
+<td>deadlock</td>
+<td>3</td>
+</tr>
+</tbody>
+</table>
+<h2 id="boltdb">BoltDB</h2>
+<table>
+<thead>
+<tr>
+<th>Bug</th>
+<th>What went wrong</th>
+<th>Checker reports</th>
+<th>Steps</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/boltdb/bolt/pull/377">#377</a></td>
+<td>a database closed under a running transaction in BoltDB (<a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/boltdb377">model</a>)</td>
+<td>assertion failed</td>
+<td>7</td>
+</tr>
+</tbody>
+</table>
+
+    <nav class="pager">
+      <a class="prev" href="../examples/"><small>Previous</small>Examples</a>
+      <a class="next" href="../agents/"><small>Next</small>With a coding agent</a>
+    </nav>
+  </main>
+</div>
+
+<footer class="foot">
+  <span>MIT licensed. <a href="https://github.com/cB-Sigma/gotlaplus">Source on GitHub</a>.</span>
+  <span><a href="../llms.txt">Docs as plain text</a></span>
+</footer>
+<script>
+
+if (window.matchMedia("(max-width: 860px)").matches) {
+  var d = document.querySelector(".side details");
+  if (d) d.removeAttribute("open");
+}
+</script>
+</body>
+</html>

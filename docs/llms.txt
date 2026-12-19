@@ -33,6 +33,12 @@ TLA+ is the usual tool for this. It works well, but the spec is written in anoth
 
 Liveness ("this eventually happens") is not checked yet. [What a pass means](limits/) lists the other limits.
 
+## Tried on real bugs
+
+Kubernetes, Docker, etcd, CockroachDB, gRPC and five other Go projects have between them fixed a long list of deadlocks, goroutine leaks and data races. [176 of those bugs](bugs/) are in this repository as models: the design before the fix, and the design after. The checker finds the bug in every "before" and passes every "after".
+
+They are known bugs, taken from two academic studies, and the models are simplified. The [page](bugs/) says exactly what that does and doesn't show.
+
 ## Examples
 
 <div class="grid">
@@ -549,6 +555,290 @@ Measured once each on one machine (Intel Xeon 2.1 GHz, Go 1.24). These are here 
 
 ---
 
+# Real bugs
+
+The four [examples](../examples/) are textbook problems. This page is the other kind of evidence: bugs that real projects shipped, noticed and fixed.
+
+## What was done
+
+For each bug there is a package under [`examples/realbugs`](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs) with one function, `Model(fixed bool)`. With `fixed` false it is the design as it was before the upstream fix; with `fixed` true the upstream fix is applied. Each package has two tests:
+
+- the checker must find a violation in the buggy model, and
+- the fixed model must pass an exhaustive check.
+
+All 176 pairs hold, and CI runs them on every commit.
+
+| Project | Bugs modelled |
+| --- | --- |
+| [Kubernetes](#kubernetes) | 45 |
+| [Docker](#moby) | 38 |
+| [CockroachDB](#cockroach) | 28 |
+| [etcd](#etcd) | 28 |
+| [gRPC-Go](#grpc) | 18 |
+| [Istio](#istio) | 7 |
+| [Knative Serving](#serving) | 7 |
+| [Hugo](#hugo) | 2 |
+| [Syncthing](#syncthing) | 2 |
+| [BoltDB](#boltdb) | 1 |
+
+
+The shortest failing schedule is about 6 steps on average and 25 at most. Nearly all of the models check in a few milliseconds; the slowest takes about a second and a half.
+
+## What this does and doesn't show
+
+These are **known** bugs. Nothing here was discovered by gotlaplus; the projects found and fixed them years ago. What the collection shows is narrower: when a bug of this kind is in a design, and the design is written down as a model, the checker finds it, and it does not raise a false alarm on the repaired design.
+
+The models are **simplified**. Each keeps the goroutines, locks, channels and ordering that the bug depends on and leaves the rest out, the same way a TLA+ spec would. They were written from the upstream fix commits and pull requests. Where a model abstracts something that matters (a timeout treated as "may fire at any moment", a loop cut to two rounds), its doc comment says so.
+
+Some of these bugs are in the projects' **tests** rather than in shipped code: a test that raced with the code under test, or leaked a goroutine. They are real bugs that were really fixed, but they are a different thing from a production deadlock. Follow the upstream link on a row to see which it was.
+
+Three kinds of result appear:
+
+- **deadlock** and **goroutine leak**: some goroutine can never finish. The checker reports these without being told what to look for.
+- **data race**: two unsynchronised accesses to the same memory can overlap, at least one of them a write. The model marks the accesses, and the checker searches for a schedule where they overlap.
+- **assertion failed** and **panic**: an ordering produces a wrong result, a send on a closed channel, a double close, or a nil dereference.
+
+## Where the list comes from
+
+The bugs were collected by two academic studies, which did the hard work of finding and classifying them:
+
+- Tu, Liu, Song and Zhang, *Understanding Real-World Concurrency Bugs in Go*, ASPLOS 2019.
+- Yuan et al., *GoBench: A Benchmark Suite of Real-World Go Concurrency Bugs*, CGO 2021.
+
+The studies list more bugs than appear here. A bug was left out when the fix commit didn't say enough to model it without guessing, when it wasn't about goroutine interleaving (an OS thread issue, a 32-bit alignment problem), or when the upstream "fix" turned out not to remove the problem. Duplicates between the two studies are counted once.
+
+## The list
+
+"Steps" is the length of the shortest schedule that reaches the bug.
+
+## Kubernetes {#kubernetes}
+
+| Bug | What went wrong | Checker reports | Steps |
+| --- | --- | --- | --- |
+| [#10182](https://github.com/kubernetes/kubernetes/pull/10182) | a deadlock in the kubelet status manager ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes10182)) | goroutine leak | 7 |
+| [#11298](https://github.com/kubernetes/kubernetes/pull/11298) | a deadlock in the Mesos master election notifier that shipped in the Kubernetes contrib tree ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes11298)) | deadlock | 9 |
+| [#13058](https://github.com/kubernetes/kubernetes/pull/13058) | a WaitGroup misuse fixed in Kubernetes ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes13058)) | panic | 4 |
+| [#13135](https://github.com/kubernetes/kubernetes/pull/13135) | a lock-order deadlock in the API server's storage Cacher ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes13135)) | goroutine leak | 15 |
+| [#1321](https://github.com/kubernetes/kubernetes/pull/1321) | a deadlock in the watch multiplexer ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes1321)) | deadlock | 2 |
+| [#25331](https://github.com/kubernetes/kubernetes/pull/25331) | a goroutine leak in the etcd3 watcher ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes25331)) | deadlock | 6 |
+| [#26980](https://github.com/kubernetes/kubernetes/pull/26980) | a deadlock in the shared informer's processorListener ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes26980)) | deadlock | 10 |
+| [#30872](https://github.com/kubernetes/kubernetes/pull/30872) | a lock-order deadlock in the federation controllers' federated informer ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes30872)) | goroutine leak | 5 |
+| [#38669](https://github.com/kubernetes/kubernetes/pull/38669) | a goroutine leak in the API server's watch cache ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes38669)) | goroutine leak | 5 |
+| [#39479](https://github.com/kubernetes/kubernetes/pull/39479) | a panic when the kubelet's pod killer is stopped ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes39479)) | panic | 9 |
+| [#49404](https://github.com/kubernetes/kubernetes/pull/49404) | a data race fixed in a Kubernetes test ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes49404)) | data race on called | 4 |
+| [#5316](https://github.com/kubernetes/kubernetes/pull/5316) | a goroutine leak fixed in Kubernetes ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes5316)) | goroutine leak | 2 |
+| [#58107](https://github.com/kubernetes/kubernetes/pull/58107) | a deadlock in the resource quota controller's worker pool ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes58107)) | deadlock | 3 |
+| [#62464](https://github.com/kubernetes/kubernetes/pull/62464) | a deadlock in the kubelet CPU manager's in-memory state ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes62464)) | goroutine leak | 4 |
+| [#6632](https://github.com/kubernetes/kubernetes/pull/6632) | a deadlock in the SPDY idle-timeout framer that Kubernetes vendored from docker/spdystream ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes6632)) | goroutine leak | 4 |
+| [#70277](https://github.com/kubernetes/kubernetes/pull/70277) | a goroutine leak in wait.WaitFor ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes70277)) | goroutine leak | 1 |
+| [#70892](https://github.com/kubernetes/kubernetes/pull/70892) | a data race fixed in the Kubernetes scheduler ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes70892)) | data race on results[0] | 12 |
+| [#77796](https://github.com/kubernetes/kubernetes/pull/77796) | a data race fixed in a Kubernetes apiserver test ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes77796)) | data race on watchersBuffer | 11 |
+| [#79631](https://github.com/kubernetes/kubernetes/pull/79631) | a data race fixed in a Kubernetes scheduler test ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes79631)) | data race on podBackoffQ | 12 |
+| [#80284](https://github.com/kubernetes/kubernetes/pull/80284) | a data race fixed in the client-go exec credential plugin ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes80284)) | data race on onRotate | 4 |
+| [#81091](https://github.com/kubernetes/kubernetes/pull/81091) | a data race fixed in a Kubernetes scheduler test ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes81091)) | data race on numFilterCalled | 11 |
+| [#81148](https://github.com/kubernetes/kubernetes/pull/81148) | a data race fixed in a Kubernetes scheduler test ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes81148)) | data race on podInfo.Timestamp | 9 |
+| [#82239](https://github.com/kubernetes/kubernetes/pull/82239) | a data race fixed in a Kubernetes persistent volume controller test ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes82239)) | data race on test volume annotations | 4 |
+| [#82550](https://github.com/kubernetes/kubernetes/pull/82550) | a data race fixed in the Kubernetes AWS credential provider ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes82550)) | data race on actualProvider | 7 |
+| [#88331](https://github.com/kubernetes/kubernetes/pull/88331) | a data race fixed in Kubernetes scheduler tests ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes88331)) | data race on podBackoffQ | 4 |
+| [#89164](https://github.com/kubernetes/kubernetes/pull/89164) | a data race fixed in a Kubernetes apiserver test ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetes89164)) | data race on watchersBuffer | 12 |
+| [04e2dee](https://github.com/kubernetes/kubernetes/commit/04e2deeb287f7d60372ed853a75acfff3668cedc) | a deadlock in the Azure cloud provider's zone lookup ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc04e2dee)) | deadlock | 2 |
+| [06082b1](https://github.com/kubernetes/kubernetes/commit/06082b1bdf4c9ff93e5acf33da49f0b091a47d3e) | a misuse of sync.WaitGroup in the goroutine map used by the volume controllers ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc06082b1)) | data race on pending operations | 4 |
+| [1f78b0f](https://github.com/kubernetes/kubernetes/commit/1f78b0fc6fe497dc2bcee755cc28369756ac41d0) | a data race in the kubelet's fake Docker client ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc1f78b0f)) | data race on FakeDockerClient.called | 2 |
+| [214d018](https://github.com/kubernetes/kubernetes/commit/214d0189113347a5475c227feff23330196613f5) | a self-deadlock in the network tester web server used by the Kubernetes e2e tests ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc214d018)) | deadlock | 2 |
+| [2e02967](https://github.com/kubernetes/kubernetes/commit/2e02967acae23126402560a246bafc16d364a52d) | a data race in the userspace proxy's Proxier ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc2e02967)) | data race on Proxier.serviceMap | 4 |
+| [345f875](https://github.com/kubernetes/kubernetes/commit/345f875c51c0acd909f206b855d158b8e3adbbb3) | a race in the kube-aggregator proxy upgrade test ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc345f875)) | assertion failed | 5 |
+| [3c345ab](https://github.com/kubernetes/kubernetes/commit/3c345abafd024853d8ff0fb332db6076cfc610c5) | a data race in the attach/detach reconciler tests ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc3c345ab)) | data race on FakeVolumePlugin.Attachers | 4 |
+| [5cc841a](https://github.com/kubernetes/kubernetes/commit/5cc841a337fe2a8bcfe29450a6bc4650d9e348c2) | a deadlock in the scheduler's equivalence cache handling ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc5cc841a)) | deadlock | 2 |
+| [6205509](https://github.com/kubernetes/kubernetes/commit/62055090b491e971bf24b69ef54a83ca0f93b8fd) | an order violation in the replication controller's watch test ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc6205509)) | assertion failed | 1 |
+| [6d8f2dd](https://github.com/kubernetes/kubernetes/commit/6d8f2dddec9b2693fce1488c61fd60e3b2212ded) | a data race in the federation cluster controller ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc6d8f2dd)) | data race on clusterKubeClientMap | 2 |
+| [79d3d79](https://github.com/kubernetes/kubernetes/commit/79d3d795b512de861c01847fe75c4fc43d2d4f2d) | a race in the ResourceConsumer used by the autoscaling e2e tests ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc79d3d79)) | assertion failed | 5 |
+| [842f15c](https://github.com/kubernetes/kubernetes/commit/842f15c3c62a510f3b1718bf1f086b8951533999) | a race in wait.JitterUntil ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc842f15c)) | assertion failed | 4 |
+| [9916743](https://github.com/kubernetes/kubernetes/commit/991674380b7773d73afaeafeac6242bf3b6e6001) | a goroutine leak in the client cache Reflector ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc9916743)) | goroutine leak | 1 |
+| [9a2089a](https://github.com/kubernetes/kubernetes/commit/9a2089adc8b60e9a33ca59cdc931e21d956f1ff8) | a deadlock in the kubelet status manager when the status of a deleted pod is synced ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc9a2089a)) | goroutine leak | 8 |
+| [9b00b7e](https://github.com/kubernetes/kubernetes/commit/9b00b7ef354725ffa57b3087c8add1990183f205) | a deadlock in the mock pod ListWatch used by the Mesos scheduler tests in the Kubernetes contrib tree ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesc9b00b7e)) | deadlock | 1 |
+| [aa808a6](https://github.com/kubernetes/kubernetes/commit/aa808a650585daf17dcbcd13d4d68e7398d4dfd9) | a race in the kubelet's SyncManifests ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetescaa808a6)) | assertion failed | 6 |
+| [d3639af](https://github.com/kubernetes/kubernetes/commit/d3639aff7397dd0f0d3553b82043401ff834a356) | a deadlock in the API server's watch cache ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetescd3639af)) | deadlock | 6 |
+| [de1f246](https://github.com/kubernetes/kubernetes/commit/de1f246e891fd6794185373f3d3722f80e1048d5) | a data race on the kubelet's global capabilities ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetescde1f246)) | data race on capabilities | 2 |
+| [e3311aa](https://github.com/kubernetes/kubernetes/commit/e3311aa93ac6c3ad89d648129fc351aa5eae1e5a) | a data race in the etcd watcher of the API server's storage layer ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/kubernetesce3311aa)) | data race on etcdWatcher.cancel | 3 |
+
+## Docker {#moby}
+
+| Bug | What went wrong | Checker reports | Steps |
+| --- | --- | --- | --- |
+| [#17176](https://github.com/moby/moby/pull/17176) | a missing unlock in Docker's devicemapper driver ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby17176)) | deadlock | 2 |
+| [#18412](https://github.com/moby/moby/pull/18412) | a data race fixed in Docker's integration test helpers ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby18412)) | data race on exitCode result | 3 |
+| [#21233](https://github.com/moby/moby/pull/21233) | a test in Docker's transfer manager that hung instead of failing ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby21233)) | deadlock | 22 |
+| [#22941](https://github.com/moby/moby/pull/22941) | a data race fixed in a Docker daemon test ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby22941)) | data race on loop variable pair | 4 |
+| [#25384](https://github.com/moby/moby/pull/25384) | a misplaced WaitGroup.Wait in Docker's plugin manager ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby25384)) | deadlock | 2 |
+| [#27037](https://github.com/moby/moby/pull/27037) | a data race fixed in a Docker integration test ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby27037)) | data race on loop variable i | 7 |
+| [#27782](https://github.com/moby/moby/pull/27782) | a deadlock between Docker's JSON log follower and the fsnotify watcher it uses ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby27782)) | goroutine leak | 10 |
+| [#28462](https://github.com/moby/moby/pull/28462) | a deadlock between Docker's health check monitor and a container state change ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby28462)) | deadlock | 3 |
+| [#29733](https://github.com/moby/moby/pull/29733) | a lost activation in Docker's v1 plugin registry ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby29733)) | goroutine leak | 8 |
+| [#30408](https://github.com/moby/moby/pull/30408) | a wait for a plugin activation that had failed ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby30408)) | deadlock | 9 |
+| [#33293](https://github.com/moby/moby/pull/33293) | a self-inflicted blocked send in Docker's client ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby33293)) | deadlock | 1 |
+| [#33781](https://github.com/moby/moby/pull/33781) | a goroutine leak in Docker's health check monitor ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby33781)) | goroutine leak | 4 |
+| [#36114](https://github.com/moby/moby/pull/36114) | a double lock in Docker's LCOW graph driver ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby36114)) | deadlock | 2 |
+| [#4395](https://github.com/moby/moby/pull/4395) | a goroutine leak in Docker's utils.Go helper ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby4395)) | goroutine leak | 1 |
+| [#4951](https://github.com/moby/moby/pull/4951) | a lock order deadlock in Docker's devicemapper driver ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby4951)) | goroutine leak | 5 |
+| [#7559](https://github.com/moby/moby/pull/7559) | a missing unlock in Docker's userland UDP proxy ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/moby7559)) | deadlock | 2 |
+| [03ea216](https://github.com/moby/moby/commit/03ea2166b66632ee7cdd824d7acd87b15c9bccb2) | a self-deadlock in Docker's "ps" exited filter ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc03ea216)) | deadlock | 6 |
+| [0d9e543](https://github.com/moby/moby/commit/0d9e54367f7bf7da9670de723d533eaa920868c8) | a self-deadlock in an early Docker's Container.Stop ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc0d9e543)) | deadlock | 3 |
+| [27b0604](https://github.com/moby/moby/commit/27b060492c483d61b76f18a529c94a71fdfc5312) | a double close in the event helpers of Docker's integration tests ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc27b0604)) | panic | 3 |
+| [2d21996](https://github.com/moby/moby/commit/2d21996eec8d3e6100f19fa0d0fa7adad25285ca) | a data race in Docker's volume store ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc2d21996)) | data race on volumeStore.vols | 5 |
+| [3037e4f](https://github.com/moby/moby/commit/3037e4f7c4eec06cf3a5afca6f58ec58b4bdd63e) | a goroutine leak in Docker's v2 image pull ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc3037e4f)) | goroutine leak | 3 |
+| [378f065](https://github.com/moby/moby/commit/378f0657f963fa6c854643571e4fe83628466c01) | a double close in Docker's log copier and log watcher ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc378f065)) | panic | 7 |
+| [37addf0](https://github.com/moby/moby/commit/37addf0a50ccba51630368c6ed09eb08166d6f48) | a self-deadlock in Docker's network connect and disconnect operations ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc37addf0)) | deadlock | 3 |
+| [46b1194](https://github.com/moby/moby/commit/46b1194d996f6535e657bcb88428303305d3fe68) | an atomicity violation in Docker's signal trap ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc46b1194)) | assertion failed | 13 |
+| [4d00908](https://github.com/moby/moby/commit/4d009084de8cad94a180130eb57efa2a98df6d98) | a self-deadlock in Docker's plugin manager at shutdown ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc4d00908)) | deadlock | 8 |
+| [4e262f6](https://github.com/moby/moby/commit/4e262f63876018ca78d54a98eee3f533352b0ac9) | a lost stdin close event in Docker's containerd client ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc4e262f6)) | assertion failed | 6 |
+| [52c0f36](https://github.com/moby/moby/commit/52c0f36f7b7aa794932fa41dfe50dc85f78e6146) | a send on a closed channel in Docker's journald log reader ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc52c0f36)) | panic | 4 |
+| [58befe3](https://github.com/moby/moby/commit/58befe3081726ef74ea09198cd9488fb42c51f51) | a deadlock in an early Docker's CmdStream ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc58befe3)) | deadlock | 1 |
+| [8f6a144](https://github.com/moby/moby/commit/8f6a14452dfd88aedc8ac9577a98c38a555baadc) | a lost activation in Docker's API server ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc8f6a144)) | goroutine leak | 2 |
+| [985175f](https://github.com/moby/moby/commit/985175fd8f8f662d5067bd62a89330e9a437375c) | a broken waiter count in Docker's named locker ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyc985175f)) | assertion failed | 25 |
+| [ab533f0](https://github.com/moby/moby/commit/ab533f06510a14a023c056604f9520741073acd3) | a data race in the test logger used by Docker's log copier test ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobycab533f0)) | data race on json.Encoder | 4 |
+| [abfdaca](https://github.com/moby/moby/commit/abfdaca3f86d7951693697fbd849078d6b406478) | a data race on the event history of an early Docker server ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobycabfdaca)) | data race on srv.events | 4 |
+| [b324784](https://github.com/moby/moby/commit/b32478488ce6d373e44bb8a6c9cb986c773ad48e) | a data race in Docker's BytesPipe ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobycb324784)) | data race on bp.closeErr | 17 |
+| [b38cee9](https://github.com/moby/moby/commit/b38cee9f9c79d1f12001348303b78462d99664ed) | a timer that fires before it is stopped in Docker's events endpoint ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobycb38cee9)) | assertion failed | 4 |
+| [c1ad02c](https://github.com/moby/moby/commit/c1ad02ccc8791b3c517aa37223d27792863cbf17) | a data race in the CloudWatch Logs mock used by Docker's awslogs driver tests ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobycc1ad02c)) | data race on batch events | 8 |
+| [ce9e9ff](https://github.com/moby/moby/commit/ce9e9ff4a101eec5632704003fae772e8762eb15) | data races in the Docker daemon's shutdown signal handling ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobycce9e9ff)) | data race on sig | 4 |
+| [d32f184](https://github.com/moby/moby/commit/d32f184696519f909d1db56a060b39f0a08b41c5) | a late initialisation in Docker's first port allocator ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobycd32f184)) | deadlock | 2 |
+| [e5e62b9](https://github.com/moby/moby/commit/e5e62b96ce0d4eb3934a386b07203830f55e07ce) | a data race in Docker's exec command store ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/mobyce5e62b9)) | data race on Store.commands | 6 |
+
+## CockroachDB {#cockroach}
+
+| Bug | What went wrong | Checker reports | Steps |
+| --- | --- | --- | --- |
+| [#10214](https://github.com/cockroachdb/cockroach/pull/10214) | a lock-order deadlock fixed in CockroachDB ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach10214)) | goroutine leak | 4 |
+| [#1055](https://github.com/cockroachdb/cockroach/pull/1055) | a shutdown deadlock fixed in CockroachDB's Stopper ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach1055)) | deadlock | 6 |
+| [#10790](https://github.com/cockroachdb/cockroach/pull/10790) | a goroutine leak fixed in CockroachDB ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach10790)) | goroutine leak | 4 |
+| [#13197](https://github.com/cockroachdb/cockroach/pull/13197) | a goroutine leak fixed in CockroachDB's tests ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach13197)) | goroutine leak | 0 |
+| [#13755](https://github.com/cockroachdb/cockroach/pull/13755) | a goroutine leak fixed in CockroachDB's tests ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach13755)) | goroutine leak | 1 |
+| [#1462](https://github.com/cockroachdb/cockroach/pull/1462) | a shutdown deadlock fixed in CockroachDB's multiraft tests ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach1462)) | deadlock | 10 |
+| [#16167](https://github.com/cockroachdb/cockroach/pull/16167) | a read-lock deadlock fixed in CockroachDB's SQL executor ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach16167)) | deadlock | 2 |
+| [#18101](https://github.com/cockroachdb/cockroach/pull/18101) | a goroutine leak fixed in CockroachDB's RESTORE ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach18101)) | goroutine leak | 5 |
+| [#2448](https://github.com/cockroachdb/cockroach/pull/2448) | a deadlock between two event loops fixed in CockroachDB ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach2448)) | deadlock | 4 |
+| [#24808](https://github.com/cockroachdb/cockroach/pull/24808) | a startup deadlock fixed in CockroachDB's compactor ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach24808)) | deadlock | 2 |
+| [#25456](https://github.com/cockroachdb/cockroach/pull/25456) | a blocking bug fixed in CockroachDB's consistency queue ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach25456)) | deadlock | 1 |
+| [#35073](https://github.com/cockroachdb/cockroach/pull/35073) | a blocked producer fixed in CockroachDB's DistSQL outbox ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach35073)) | goroutine leak | 4 |
+| [#35501](https://github.com/cockroachdb/cockroach/pull/35501) | a loop variable race fixed in CockroachDB ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach35501)) | data race on loop variable c | 5 |
+| [#35931](https://github.com/cockroachdb/cockroach/pull/35931) | a deadlock during flow cancellation fixed in CockroachDB's DistSQL ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach35931)) | deadlock | 4 |
+| [#3710](https://github.com/cockroachdb/cockroach/pull/3710) | a read-lock deadlock fixed in CockroachDB's store ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach3710)) | goroutine leak | 3 |
+| [#4407](https://github.com/cockroachdb/cockroach/pull/4407) | a WaitGroup misuse fixed in CockroachDB ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach4407)) | assertion failed | 8 |
+| [#584](https://github.com/cockroachdb/cockroach/pull/584) | a missing unlock fixed in CockroachDB's gossip ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach584)) | goroutine leak | 5 |
+| [#6181](https://github.com/cockroachdb/cockroach/pull/6181) | a read-lock deadlock fixed in CockroachDB's range descriptor cache ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach6181)) | deadlock | 8 |
+| [#7504](https://github.com/cockroachdb/cockroach/pull/7504) | a lock-order deadlock fixed in CockroachDB's table lease manager ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach7504)) | deadlock | 8 |
+| [#9935](https://github.com/cockroachdb/cockroach/pull/9935) | a self-deadlock fixed in CockroachDB's logging package ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroach9935)) | deadlock | 2 |
+| [0a373bf](https://github.com/cockroachdb/cockroach/commit/0a373bf1c1761d3ed1b18a58b9007161ac1d84ab) | a data race fixed in CockroachDB's transaction coordinator ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroachc0a373bf)) | data race on intent spans | 5 |
+| [13b7170](https://github.com/cockroachdb/cockroach/commit/13b7170638509279be231aa23c714c91635e9ac6) | a data race fixed in CockroachDB's gossip tests ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroachc13b7170)) | data race on testStorage.info | 7 |
+| [2e36078](https://github.com/cockroachdb/cockroach/commit/2e360787f013010f39ee0804c772d216d546772e) | a shutdown race fixed in CockroachDB's RPC context ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroachc2e36078)) | assertion failed | 8 |
+| [380e8e1](https://github.com/cockroachdb/cockroach/commit/380e8e1dcee91861a8a96aa6a0600c1d8500c902) | a data race fixed in CockroachDB's range statistics ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroachc380e8e1)) | data race on rangeStats.MVCCStats | 5 |
+| [38dfe43](https://github.com/cockroachdb/cockroach/commit/38dfe4326de2a1c4d2881f227b94923017d95ce7) | a data race fixed in CockroachDB's storage tests ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroachc38dfe43)) | data race on TestingCommandFilter | 3 |
+| [81e5855](https://github.com/cockroachdb/cockroach/commit/81e5855770d4f80dd9919278049aee5cb4afe47c) | a data race fixed in CockroachDB's node startup ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroachc81e5855)) | data race on socketResolver.exhausted | 3 |
+| [d5a604c](https://github.com/cockroachdb/cockroach/commit/d5a604c99d9e9741f7f2242de204abde1b47c2d9) | a data race fixed in CockroachDB's BACKUP ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroachcd5a604c)) | data race on mu.files | 12 |
+| [e9631ff](https://github.com/cockroachdb/cockroach/commit/e9631ff35d1418bd9cb18e56e3180bd195c64f89) | a data race fixed in CockroachDB's system config ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/cockroachce9631ff)) | data race on ZoneConfigHook | 3 |
+
+## etcd {#etcd}
+
+| Bug | What went wrong | Checker reports | Steps |
+| --- | --- | --- | --- |
+| [#10492](https://github.com/etcd-io/etcd/pull/10492) | a self-deadlock in the etcd lessor ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcd10492)) | deadlock | 8 |
+| [#3077](https://github.com/etcd-io/etcd/pull/3077) | a data race on start-up fixed in etcd ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcd3077)) | data race on raftNode.stopped/done | 3 |
+| [#4876](https://github.com/etcd-io/etcd/pull/4876) | a data race on a package variable fixed in etcd ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcd4876)) | data race on ProgressReportInterval | 3 |
+| [#5509](https://github.com/etcd-io/etcd/pull/5509) | a leaked read lock in the etcd v3 client ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcd5509)) | deadlock | 10 |
+| [#6708](https://github.com/etcd-io/etcd/pull/6708) | a self-deadlock in the etcd v2 HTTP client ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcd6708)) | deadlock | 2 |
+| [#6857](https://github.com/etcd-io/etcd/pull/6857) | a hang in raft's Node.Status after Stop ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcd6857)) | goroutine leak | 3 |
+| [#6873](https://github.com/etcd-io/etcd/pull/6873) | a deadlock when stopping the gRPC proxy's watch broadcasts ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcd6873)) | deadlock | 4 |
+| [#7443](https://github.com/etcd-io/etcd/pull/7443) | a deadlock between etcd's client balancer and gRPC's address watcher ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcd7443)) | deadlock | 21 |
+| [#7492](https://github.com/etcd-io/etcd/pull/7492) | a deadlock between etcd's simple-token store and its TTL keeper ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcd7492)) | deadlock | 12 |
+| [#7902](https://github.com/etcd-io/etcd/pull/7902) | a deadlock in etcd's election stress runner ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcd7902)) | deadlock | 4 |
+| [#8194](https://github.com/etcd-io/etcd/pull/8194) | a data race between two tests fixed in etcd ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcd8194)) | data race on leaseRevokeRate | 4 |
+| [#9446](https://github.com/etcd-io/etcd/pull/9446) | a data race during defragmentation fixed in etcd ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcd9446)) | data race on readTx.buf | 12 |
+| [0b77b42](https://github.com/etcd-io/etcd/commit/0b77b42cad99623940c93c5d3b80503de665c198) | a data race on the leader fields of etcd's standby mode ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdc0b77b42)) | data race on standby.leader and leaderAddr | 2 |
+| [2c83362](https://github.com/etcd-io/etcd/commit/2c83362e63e6b796ea988442483673056c567455) | a data race in the reconnection logic of etcd's v3 KV client ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdc2c83362)) | data race on kv.conn | 7 |
+| [2e59635](https://github.com/etcd-io/etcd/commit/2e59635bea6a105581087bb93f68186f35cb0263) | a WaitGroup misuse in an early etcd peer sender ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdc2e59635)) | assertion failed | 2 |
+| [3edd363](https://github.com/etcd-io/etcd/commit/3edd36315d1f57c76deed13b5aacfa6403ff4dc0) | a data race on the revision of etcd's auth store ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdc3edd363)) | data race on authStore.revision | 4 |
+| [5ee85be](https://github.com/etcd-io/etcd/commit/5ee85bea7ca62fe4bf4ab5866ff9862abb42a6bc) | a data race on the progress map of etcd's watch server ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdc5ee85be)) | data race on serverWatchStream.progress | 2 |
+| [7adb765](https://github.com/etcd-io/etcd/commit/7adb765660aa7548017583bcb338c5398c7c6fca) | a WaitGroup misuse in an early etcd peer ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdc7adb765)) | assertion failed | 3 |
+| [7b7feb4](https://github.com/etcd-io/etcd/commit/7b7feb46fcf13da75f93797740ffc6034bb585ff) | a goroutine leak in etcd's lease HTTP client ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdc7b7feb4)) | goroutine leak | 4 |
+| [91ff6f3](https://github.com/etcd-io/etcd/commit/91ff6f30b50a14158ec10cdd24836d775a336f52) | a self-deadlock in the etcd gRPC proxy's watch broadcast ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdc91ff6f3)) | deadlock | 3 |
+| [ae062a0](https://github.com/etcd-io/etcd/commit/ae062a0825a4100d0cf9ac7c8bb0fa1ca69c6814) | a self-deadlock in the etcd v2 HTTP client ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdcae062a0)) | deadlock | 2 |
+| [b2a15ec](https://github.com/etcd-io/etcd/commit/b2a15ec327ead1caf6d6983092dae17e09c88dd1) | a deadlock in etcd's expect helper on macOS ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdcb2a15ec)) | deadlock | 2 |
+| [b7cf238](https://github.com/etcd-io/etcd/commit/b7cf2385e6874d07f32f183007e50f4448b7e3a2) | a deadlock in etcd's raftexample ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdcb7cf238)) | deadlock | 1 |
+| [cb9a3e0](https://github.com/etcd-io/etcd/commit/cb9a3e04b141d150a370f1e6329428b621742041) | a goroutine leak in the etcd v2 HTTP client ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdccb9a3e0)) | goroutine leak | 2 |
+| [d21d2e6](https://github.com/etcd-io/etcd/commit/d21d2e6624bc5400e52baa45804668f5f9b6a161) | a deadlock when closing an etcd v3 client whose connection is broken ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdcd21d2e6)) | deadlock | 3 |
+| [d7a027e](https://github.com/etcd-io/etcd/commit/d7a027e476130efded2005f0b381cd5b283d2978) | a data race on events handed out by etcd's v2 store watcher hub ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdcd7a027e)) | data race on event in history | 7 |
+| [e129223](https://github.com/etcd-io/etcd/commit/e129223dbebaa5a13b9564dea27fdcd5bbebb317) | a panic when etcd's v3 client resumes a watch after reconnecting ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdce129223)) | panic | 6 |
+| [fb12a4e](https://github.com/etcd-io/etcd/commit/fb12a4e412fee79c8c59277f7e49d5cca5ed901f) | a self-deadlock in etcd's backend batch transaction ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/etcdcfb12a4e)) | deadlock | 5 |
+
+## gRPC-Go {#grpc}
+
+| Bug | What went wrong | Checker reports | Steps |
+| --- | --- | --- | --- |
+| [#1275](https://github.com/grpc/grpc-go/pull/1275) | a stream reader left blocked by CloseStream in grpc-go's HTTP/2 client transport ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc1275)) | goroutine leak | 1 |
+| [#1353](https://github.com/grpc/grpc-go/pull/1353) | a deadlock between grpc-go's round-robin balancer and the client connection's address watcher ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc1353)) | goroutine leak | 5 |
+| [#1424](https://github.com/grpc/grpc-go/pull/1424) | a goroutine leak in grpc-go's DialContext ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc1424)) | goroutine leak | 3 |
+| [#1460](https://github.com/grpc/grpc-go/pull/1460) | a deadlock in grpc-go's client keepalive ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc1460)) | deadlock | 15 |
+| [#1546](https://github.com/grpc/grpc-go/pull/1546) | concurrent WriteStatus calls closing a channel twice in grpc-go's http.Handler based server transport ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc1546)) | panic | 9 |
+| [#1687](https://github.com/grpc/grpc-go/pull/1687) | a send on a closed channel fixed in gRPC-Go ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc1687)) | panic | 5 |
+| [#1688](https://github.com/grpc/grpc-go/pull/1688) | a data race on the sub-connection set of grpc-go's balancer wrapper ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc1688)) | data race on ccb.subConns | 4 |
+| [#1814](https://github.com/grpc/grpc-go/pull/1814) | a data race on a client stream's compression field in grpc-go's HTTP/2 client transport ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc1814)) | data race on s.recvCompress | 9 |
+| [#1859](https://github.com/grpc/grpc-go/pull/1859) | transport send quota that is lost when a write fails half way, in grpc-go's HTTP/2 transport ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc1859)) | goroutine leak | 5 |
+| [#2371](https://github.com/grpc/grpc-go/pull/2371) | a nil pointer dereference fixed in gRPC-Go ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc2371)) | panic | 10 |
+| [#3017](https://github.com/grpc/grpc-go/pull/3017) | a mutex that is never released in grpclb's sub-connection cache ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc3017)) | deadlock | 12 |
+| [#3090](https://github.com/grpc/grpc-go/pull/3090) | a data race in resolver set-up fixed in gRPC-Go ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc3090)) | data race on ccr.resolver | 6 |
+| [#660](https://github.com/grpc/grpc-go/pull/660) | a goroutine leak in grpc-go's benchmark client ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc660)) | goroutine leak | 3 |
+| [#795](https://github.com/grpc/grpc-go/pull/795) | a self-deadlock in grpc-go's Server.GracefulStop ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc795)) | deadlock | 6 |
+| [#862](https://github.com/grpc/grpc-go/pull/862) | a goroutine leak in grpc-go's DialContext ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpc862)) | goroutine leak | 2 |
+| [0be94ab](https://github.com/grpc/grpc-go/commit/0be94ab3f591b9b6ba5b3c5702c0701e92b4bc28) | a data race on the transport field of grpc-go's client connection ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpcc0be94ab)) | data race on cc.transport | 12 |
+| [47fc4a2](https://github.com/grpc/grpc-go/commit/47fc4a2936669af9ec8f851be845f2d4c7bcca18) | a goroutine leak in grpc-go's NewClientStream ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpcc47fc4a2)) | goroutine leak | 2 |
+| [9df0e93](https://github.com/grpc/grpc-go/commit/9df0e935c037988e64e30498b6ecf3c7a99411a2) | a data race on the stream quota pool of grpc-go's HTTP/2 client transport ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/grpcc9df0e93)) | data race on t.streamsQuota | 8 |
+
+## Istio {#istio}
+
+| Bug | What went wrong | Checker reports | Steps |
+| --- | --- | --- | --- |
+| [#16224](https://github.com/istio/istio/pull/16224) | a deadlock in an Istio config monitor test ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/istio16224)) | deadlock | 3 |
+| [#16742](https://github.com/istio/istio/pull/16742) | a data race fixed in Istio's Pilot ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/istio16742)) | data race on modelNode.WorkloadLabels | 8 |
+| [#17860](https://github.com/istio/istio/pull/17860) | a stall in the Istio pilot agent's Envoy restart logic ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/istio17860)) | deadlock | 9 |
+| [#18454](https://github.com/istio/istio/pull/18454) | a timer reset that blocks for ever in Galley's publishing strategy ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/istio18454)) | goroutine leak | 10 |
+| [#8144](https://github.com/istio/istio/pull/8144) | a data race fixed in Istio's TTL cache test ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/istio8144)) | data race on callbackRecorder.callbacks | 7 |
+| [#8214](https://github.com/istio/istio/pull/8214) | a data race fixed in Istio's LRU cache ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/istio8214)) | data race on lruCache.stats | 15 |
+| [#8967](https://github.com/istio/istio/pull/8967) | a data race fixed in Galley's file system source ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/istio8967)) | data race on fsSource.donec | 4 |
+
+## Knative Serving {#serving}
+
+| Bug | What went wrong | Checker reports | Steps |
+| --- | --- | --- | --- |
+| [#2137](https://github.com/knative/serving/pull/2137) | a deadlock in the tests of Knative Serving's request breaker ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/serving2137)) | deadlock | 15 |
+| [#3068](https://github.com/knative/serving/pull/3068) | a send on a closed channel fixed in Knative Serving ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/serving3068)) | panic | 10 |
+| [#3148](https://github.com/knative/serving/pull/3148) | a data race fixed in Knative Serving's revision controller tests ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/serving3148)) | data race on Fake.ReactionChain | 5 |
+| [#4908](https://github.com/knative/serving/pull/4908) | a data race fixed in Knative Serving's activator ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/serving4908)) | data race on testing.T | 12 |
+| [#5865](https://github.com/knative/serving/pull/5865) | a send on a closed channel fixed in Knative Serving's activator ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/serving5865)) | panic | 4 |
+| [#6171](https://github.com/knative/serving/pull/6171) | a data race fixed in Knative Serving's activator tests ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/serving6171)) | data race on testing.T | 4 |
+| [#6472](https://github.com/knative/serving/pull/6472) | an order violation fixed in Knative Serving's ingress status prober ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/serving6472)) | assertion failed | 15 |
+
+## Hugo {#hugo}
+
+| Bug | What went wrong | Checker reports | Steps |
+| --- | --- | --- | --- |
+| [#3251](https://github.com/gohugoio/hugo/pull/3251) | a deadlock in Hugo's getJSON/getCSV remote fetch ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/hugo3251)) | deadlock | 9 |
+| [#5379](https://github.com/gohugoio/hugo/pull/5379) | a deadlock in Hugo's page content initialisation ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/hugo5379)) | deadlock | 7 |
+
+## Syncthing {#syncthing}
+
+| Bug | What went wrong | Checker reports | Steps |
+| --- | --- | --- | --- |
+| [#4829](https://github.com/syncthing/syncthing/pull/4829) | a self-deadlock in Syncthing's NAT mapping code ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/syncthing4829)) | deadlock | 4 |
+| [#5795](https://github.com/syncthing/syncthing/pull/5795) | a self-deadlock in Syncthing's protocol connection ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/syncthing5795)) | deadlock | 3 |
+
+## BoltDB {#boltdb}
+
+| Bug | What went wrong | Checker reports | Steps |
+| --- | --- | --- | --- |
+| [#377](https://github.com/boltdb/bolt/pull/377) | a database closed under a running transaction in BoltDB ([model](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs/boltdb377)) | assertion failed | 7 |
+
+---
+
 # Using it with a coding agent
 
 Deciding what to model and which properties matter is the slow part of model checking. A coding agent can draft that if it has the documentation, and the checker then runs the search, so a claimed bug comes with a schedule you can replay.
@@ -800,6 +1090,13 @@ Start model goroutines with tla.Go (or WaitGroup.Go), not the go statement
 ```
 
 **Cause.** The model used a plain `go` statement, and that goroutine touched a `tla` object.
+
+If the goroutine is still running when an execution ends without having touched one, the message names the `go` statement instead:
+
+```
+the model started a goroutine with the go statement at model_test.go:12, and the checker
+cannot schedule it. Start model goroutines with tla.Go (or WaitGroup.Go), not the go statement
+```
 
 **Fix.** `tla.Go(f)` instead of `go f()`.
 

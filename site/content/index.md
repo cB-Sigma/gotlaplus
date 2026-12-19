@@ -28,6 +28,12 @@ TLA+ is the usual tool for this. It works well, but the spec is written in anoth
 
 Liveness ("this eventually happens") is not checked yet. [What a pass means](limits/) lists the other limits.
 
+## Tried on real bugs
+
+Kubernetes, Docker, etcd, CockroachDB, gRPC and five other Go projects have between them fixed a long list of deadlocks, goroutine leaks and data races. [176 of those bugs](bugs/) are in this repository as models: the design before the fix, and the design after. The checker finds the bug in every "before" and passes every "after".
+
+They are known bugs, taken from two academic studies, and the models are simplified. The [page](bugs/) says exactly what that does and doesn't show.
+
 ## Examples
 
 <div class="grid">

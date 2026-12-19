@@ -13,7 +13,7 @@
   <a class="brand" href="../"><span class="mark">⊤</span>gotlaplus</a>
   <nav>
     <a href="../getting-started/">Docs</a>
-    <a href="../examples/">Examples</a>
+    <a href="../bugs/">Real bugs</a>
     <a href="https://pkg.go.dev/github.com/cB-Sigma/gotlaplus/tla">API</a>
     <a href="https://github.com/cB-Sigma/gotlaplus">GitHub</a>
   </nav>
@@ -31,6 +31,7 @@
         <li><a href="../properties/">Properties</a></li>
         <li><a href="../traces/">Traces and replay</a></li>
         <li><a href="../examples/">Examples</a></li>
+        <li><a href="../bugs/">Real bugs</a></li>
         <li><a href="../agents/">With a coding agent</a></li>
         
       </ul>
@@ -62,6 +63,10 @@
 Start model goroutines with tla.Go (or WaitGroup.Go), not the go statement
 </code></pre>
 <p><strong>Cause.</strong> The model used a plain <code>go</code> statement, and that goroutine touched a <code>tla</code> object.</p>
+<p>If the goroutine is still running when an execution ends without having touched one, the message names the <code>go</code> statement instead:</p>
+<pre><code>the model started a goroutine with the go statement at model_test.go:12, and the checker
+cannot schedule it. Start model goroutines with tla.Go (or WaitGroup.Go), not the go statement
+</code></pre>
 <p><strong>Fix.</strong> <code>tla.Go(f)</code> instead of <code>go f()</code>.</p>
 <h2 id="state-the-checker-cant-see">State the checker can't see</h2>
 <pre><code>goroutine main is about to store out at model_test.go:21, but in another execution it had

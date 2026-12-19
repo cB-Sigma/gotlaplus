@@ -13,7 +13,7 @@
   <a class="brand" href="./"><span class="mark">⊤</span>gotlaplus</a>
   <nav>
     <a href="./getting-started/">Docs</a>
-    <a href="./examples/">Examples</a>
+    <a href="./bugs/">Real bugs</a>
     <a href="https://pkg.go.dev/github.com/cB-Sigma/gotlaplus/tla">API</a>
     <a href="https://github.com/cB-Sigma/gotlaplus">GitHub</a>
   </nav>
@@ -95,6 +95,9 @@
 <li><strong>Panics</strong>: send on a closed channel, unlocking an unlocked mutex, a negative <code>WaitGroup</code>, or any panic in your own model code.</li>
 </ul>
 <p>Liveness (&quot;this eventually happens&quot;) is not checked yet. <a href="limits/">What a pass means</a> lists the other limits.</p>
+<h2 id="tried-on-real-bugs">Tried on real bugs</h2>
+<p>Kubernetes, Docker, etcd, CockroachDB, gRPC and five other Go projects have between them fixed a long list of deadlocks, goroutine leaks and data races. <a href="bugs/">176 of those bugs</a> are in this repository as models: the design before the fix, and the design after. The checker finds the bug in every &quot;before&quot; and passes every &quot;after&quot;.</p>
+<p>They are known bugs, taken from two academic studies, and the models are simplified. The <a href="bugs/">page</a> says exactly what that does and doesn't show.</p>
 <h2 id="examples">Examples</h2>
 <div class="grid">
 <a class="card" href="examples/#lost-update"><h3>lostupdate</h3><p>The classic unsynchronised read-modify-write. Fails in 10 steps.</p></a>

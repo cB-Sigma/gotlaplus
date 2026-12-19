@@ -52,15 +52,20 @@ type section struct {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "bugs" {
+		// Re-run the real-bug models and refresh bugs.json.
+		collectBugs("../examples/realbugs", "bugs.json")
+		return
+	}
 	if len(os.Args) != 2 {
-		log.Fatal("usage: go run . <output dir>")
+		log.Fatal("usage: go run . <output dir>   or   go run . bugs")
 	}
 	out := os.Args[1]
 	md := goldmark.New(
 		goldmark.WithExtensions(extension.GFM, highlighting.NewHighlighting(
 			highlighting.WithFormatOptions(chromahtml.WithClasses(true)),
 		)),
-		goldmark.WithParserOptions(parser.WithAutoHeadingID()),
+		goldmark.WithParserOptions(parser.WithAutoHeadingID(), parser.WithAttribute()),
 		goldmark.WithRendererOptions(html.WithUnsafe()),
 	)
 
@@ -98,6 +103,7 @@ func main() {
 		if p.Nav == "" {
 			p.Nav = p.Title
 		}
+		body = expandBugs(body)
 		var buf bytes.Buffer
 		if err := md.Convert([]byte(body), &buf); err != nil {
 			log.Fatalf("%s: %v", f, err)
