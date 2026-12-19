@@ -309,23 +309,33 @@ func (p *proc) main(r *run) {
 	p.fn()
 }
 
-// userStack trims a panic stack down to the frames below the runtime's panic
-// machinery, which is where the model's own code starts.
+// userStack trims a panic stack down to the model's own frames: everything
+// above the runtime's panic machinery goes, and so do this package's frames,
+// which say nothing about the model.
 func userStack(b []byte) string {
 	s := string(b)
 	if i := strings.Index(s, "panic("); i >= 0 {
 		if j := strings.Index(s[i:], "\n"); j >= 0 {
 			rest := s[i+j+1:]
 			if k := strings.Index(rest, "\n"); k >= 0 {
-				rest = rest[k+1:]
-				if m := strings.Index(rest, pkgPrefix+"(*proc).main"); m >= 0 {
-					rest = rest[:m]
-				}
-				return strings.TrimRight(rest, "\n")
+				s = rest[k+1:]
 			}
 		}
 	}
-	return strings.TrimRight(s, "\n")
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	var out []string
+	for i := 0; i+1 < len(lines); i += 2 {
+		fn, file := lines[i], lines[i+1]
+		if strings.HasPrefix(fn, pkgPrefix+"(*proc).main") {
+			break
+		}
+		internal := strings.HasPrefix(fn, pkgPrefix) && !strings.Contains(file, "_test.go:")
+		if internal || strings.HasPrefix(fn, "runtime.") || strings.HasPrefix(fn, "iter.") {
+			continue
+		}
+		out = append(out, fn, file)
+	}
+	return strings.Join(out, "\n")
 }
 
 // mine reports whether the calling goroutine is p, the model goroutine the

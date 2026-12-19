@@ -125,9 +125,9 @@ func (c *config) export(model func()) (*Spec, *Result) {
 var mutateSpec func(string) string
 
 const (
-	tlcVersion = "1.8.0"
-	tlcURL     = "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar"
-	tlcSHA256  = "b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7"
+	tlcVersion = "1.7.4"
+	tlcURL     = "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar"
+	tlcSHA256  = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 )
 
 func cachedJar() (string, error) {

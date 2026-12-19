@@ -457,6 +457,9 @@ func TestUserPanicIsAViolation(t *testing.T) {
 	if !strings.Contains(res.Violation.Stack, "engine_test.go") {
 		t.Errorf("panic stack does not point at the model:\n%s", res.Violation.Stack)
 	}
+	if strings.Contains(res.Violation.Stack, "sched.go") || strings.Contains(res.Violation.Stack, "runtime.") {
+		t.Errorf("panic stack shows the checker's own frames:\n%s", res.Violation.Stack)
+	}
 }
 
 func TestIgnoreDeadlock(t *testing.T) {
