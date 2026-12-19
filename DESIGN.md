@@ -108,21 +108,61 @@ look for a fair cycle (weak fairness per goroutine) in which the property
 never holds, and report it as a lasso. The `Model` API leaves room for
 `m.Eventually`, `m.LeadsTo`, `tla.Fair`.
 
-## TLA+ export
+## TLC as a second backend
 
-A runtime engine cannot turn closures into TLA+, so export is a separate
-source-level translator: `gotlaplus export ./pkg -run TestCounter` reads the
-model with `go/packages`, and emits a `.tla` (one process per `tla.Go`, a `pc`
-per process, channels as sequences, mutexes as owner variables) and a `.cfg`
-with the invariants. It supports a documented subset (straight-line code,
-`if`, bounded `for`, ints/bools/strings/structs, the `tla` primitives) and
-stops with a positioned error on anything else.
+The native engine is the default and needs nothing but Go. TLC is a
+first-class alternative chosen with one switch, for users who want TLC's
+track record or (before we have our own) its liveness checking:
 
-Conformance suite: for each example, compare our verdict and counterexample
-length against TLC's on the exported spec. Distinct-state counts are compared
-only for models where our history-based fingerprint and TLC's `pc`+locals
-state coincide; where they differ we say so rather than claim equality. TLC
-(Java) is needed only to run this suite in CI, never by users.
+```go
+tla.Check(t, model)                     // native
+tla.Check(t, model, tla.WithTLC())      // same model, checked by TLC
+tla.Check(t, model, tla.CrossCheck())   // both; fail if they disagree
+```
+
+`GOTLA_BACKEND=native|tlc|both go test ./...` overrides the option, so CI can
+cross-check a whole suite without editing tests. `gotlaplus export` writes the
+`.tla`/`.cfg` to disk for people who want to run TLC themselves.
+
+**Translation.** TLC mode cannot work from running closures, so it reads the
+model's source: it locates the function passed to `tla.Check`, loads the
+package with `go/packages`, and translates it to TLA+ (one process per
+`tla.Go`, a `pc` per process, locals as per-process variables, channels as
+sequences, mutexes as owner variables, invariants into the `.cfg`). The
+translatable subset is documented: the `tla` primitives, straight-line code,
+`if`, `for`, calls to functions in the same package (inlined), and
+ints/bools/strings/structs/arrays/slices/maps. Anything else stops TLC mode
+with the construct and its file:line. The native engine accepts more (any
+deterministic Go helper); such models pass natively and say exactly why they
+cannot go to TLC when asked to.
+
+**Running TLC.** Needs Java only in this mode. The jar comes from
+`tla.TLCJar(path)` or `GOTLA_TLA2TOOLS`; with `GOTLA_TLC_DOWNLOAD=1` a pinned,
+checksum-verified `tla2tools.jar` is fetched into the user cache directory.
+Nothing is downloaded unless asked. Missing Java or jar is a test failure
+with the fix in the message, not a silent skip.
+
+**Mapping results back.** Every `pc` label the translator emits carries its
+goroutine name and source line, so a TLC counterexample is turned into the
+same step-by-step Go trace the native engine prints. It is also converted
+into a native replay token, which means a TLC-found bug can be replayed (and
+debugged) as real Go, and the conversion itself is checked: if the native
+replay does not reproduce the violation, that is reported as a disagreement.
+
+**Cross-check and state counts.** The two engines define a state
+differently: TLC sees `pc` + locals, the native engine sees each goroutine's
+observation history. To make distinct-state counts comparable, cross-check
+mode emits the spec with one extra history variable per process that mirrors
+the native fingerprint; `pc` and locals are a function of that history, so
+the counts must then be equal, and any difference is a real disagreement
+between the Go primitives and their TLA+ translation. Plain TLC mode leaves
+the history variables out, so users see TLC's natural (smaller or equal)
+count. Cross-check fails on any difference in verdict, violated property,
+counterexample length, or (history-augmented) distinct-state count.
+
+This is two implementations of the primitives' semantics, one in Go and one
+in TLA+. That is deliberate: cross-check and the conformance suite (every
+example, both backends, in CI) are what keep them honest.
 
 ## Alternatives considered
 
@@ -130,8 +170,9 @@ state coincide; where they differ we say so rather than claim equality. TLC
   automaton, explore it like TLC). Exact TLC state counts, real `go`/`chan`
   syntax, no re-execution. Rejected as the default because models could not
   call ordinary Go helpers and a replay would not be real Go you can debug.
-  The export translator builds the same front end, so this stays open as a
-  second engine.
+  The TLC requirement strengthens the case for it: one representation would
+  serve both backends and state counts would match TLC with no history
+  variables. It is the main decision to confirm before building.
 - **Depth-first stateless search with DPOR** (Loom, detest). Scales further
   but does not give shortest traces or a state graph for liveness.
 - **Rewriting real `go`/`chan`/`sync` code via `go test -overlay`.** Attractive
@@ -166,6 +207,7 @@ state coincide; where they differ we say so rather than claim equality. TLC
 1. Engine: scheduler, `Var`/`Chan`/`Select`/`Mutex`/`RWMutex`/`WaitGroup`/`Once`,
    invariants, asserts, deadlock detection, trace printing, replay, bounds.
    Examples: lost update, bounded queue, dining philosophers, two-phase commit.
-2. TLA+ export for the documented subset, conformance suite against TLC in CI.
+2. TLC backend: translator for the documented subset, `WithTLC`, trace
+   mapping, `CrossCheck`, `gotlaplus export`, conformance suite in CI.
 3. Docs site, README, `gotlaplus vet`.
 4. Liveness and fairness; partial-order reduction; overlay rewriting.
