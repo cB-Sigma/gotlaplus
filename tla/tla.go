@@ -128,25 +128,10 @@ type config struct {
 	watchdog       time.Duration
 
 	testName string
-	dead     atomic.Bool            // the watchdog abandoned this search
-	execs    int                    // executions so far in this check
-	progress atomic.Int64           // bumped before every goroutine switch
-	running  atomic.Pointer[runner] // who was switched to last, for the watchdog
-}
-
-type runner struct {
-	name string
-	at   callers
-	has  bool
-}
-
-func (c *config) beat(p *proc) {
-	ru := &runner{name: p.name}
-	if p.pending != nil {
-		ru.at, ru.has = p.pending.at, true
-	}
-	c.running.Store(ru)
-	c.progress.Add(1)
+	dead     atomic.Bool          // the watchdog abandoned this search
+	execs    int                  // executions so far in this check
+	progress atomic.Int64         // bumped before every goroutine switch
+	running  atomic.Pointer[proc] // who was switched to last, for the watchdog
 }
 
 // supervise runs the search on its own goroutine and watches it. A model
@@ -186,10 +171,10 @@ func (c *config) supervise(search func(res *Result)) *Result {
 				continue
 			}
 			who, where := "a goroutine", ""
-			if ru := c.running.Load(); ru != nil {
-				who = "goroutine " + ru.name
-				if ru.has {
-					where = " (its last operation was at " + ru.at.location() + ")"
+			if p := c.running.Load(); p != nil {
+				who = "goroutine " + p.name
+				if o := p.last.Load(); o != nil && o.at[0] != 0 {
+					where = " (its last operation was at " + o.at.location() + ")"
 				}
 			}
 			c.dead.Store(true)
@@ -278,9 +263,13 @@ func Replay(t TB, token string, model func(), opts ...Option) *Result {
 // RunReplay is Replay without a testing.TB.
 func RunReplay(token string, model func(), opts ...Option) *Result {
 	c := newConfig(opts)
-	prefix, err := parseToken(token)
+	idx, err := parseToken(token)
 	if err != nil {
 		return &Result{Err: err}
+	}
+	prefix := make([]pick, len(idx))
+	for i, n := range idx {
+		prefix[i] = pick{idx: n}
 	}
 	return c.replay(model, prefix)
 }
@@ -300,10 +289,10 @@ func report(t TB, res *Result) {
 
 const tokenPrefix = "v1:"
 
-func formatToken(prefix []int32) string {
+func formatToken(prefix []pick) string {
 	parts := make([]string, len(prefix))
 	for i, p := range prefix {
-		parts[i] = strconv.Itoa(int(p))
+		parts[i] = strconv.Itoa(int(p.idx))
 	}
 	return tokenPrefix + strings.Join(parts, ".")
 }

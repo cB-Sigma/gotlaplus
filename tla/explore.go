@@ -7,14 +7,15 @@ import "fmt"
 type node struct {
 	parent *node
 	pick   int32
+	key    choiceKey
 	depth  int32
 	fp     digest
 }
 
-func (n *node) prefix() []int32 {
-	out := make([]int32, n.depth)
+func (n *node) prefix() []pick {
+	out := make([]pick, n.depth)
 	for m := n; m.parent != nil; m = m.parent {
-		out[m.depth-1] = m.pick
+		out[m.depth-1] = pick{idx: m.pick, key: &m.key}
 	}
 	return out
 }
@@ -72,7 +73,7 @@ func (c *config) explore(model func()) *Result {
 			seen[out.fp] = struct{}{}
 			res.States++
 			n.fp = out.fp
-			if out.choices == 0 {
+			if len(out.choices) == 0 {
 				continue
 			}
 			if int(n.depth) >= c.maxDepth {
@@ -83,8 +84,8 @@ func (c *config) explore(model func()) *Result {
 				res.Truncated = fmt.Sprintf("reached the bound of %d states", c.maxStates)
 				return
 			}
-			for i := 0; i < out.choices; i++ {
-				queue = append(queue, &node{parent: n, pick: int32(i), depth: n.depth + 1})
+			for i, key := range out.choices {
+				queue = append(queue, &node{parent: n, pick: int32(i), key: key, depth: n.depth + 1})
 			}
 		}
 		res.Complete = res.Truncated == ""
@@ -93,7 +94,7 @@ func (c *config) explore(model func()) *Result {
 
 // violation re-executes the failing schedule with recording on to build the
 // trace.
-func (c *config) violation(model func(), prefix []int32, fail *failure) *Violation {
+func (c *config) violation(model func(), prefix []pick, fail *failure) *Violation {
 	out := c.exec(model, prefix, nil, true)
 	v := &Violation{
 		Kind:    fail.kind,
@@ -104,17 +105,23 @@ func (c *config) violation(model func(), prefix []int32, fail *failure) *Violati
 		Replay:  formatToken(prefix),
 		Blocked: out.blocked,
 	}
-	if fail.at[0] != 0 {
-		v.Location = fail.at.location()
+	// The search runs without capturing call sites; the recorded execution
+	// has them.
+	if out.fail != nil && out.fail.at[0] != 0 {
+		v.Location = out.fail.at.location()
+	}
+	if out.fail != nil && out.fail.stack != "" {
+		v.Stack = out.fail.stack
 	}
 	return v
 }
 
 // replay runs one schedule and reports the violation it ends in, if any.
-func (c *config) replay(model func(), prefix []int32) *Result {
+func (c *config) replay(model func(), prefix []pick) *Result {
 	checkMu.Lock()
 	defer checkMu.Unlock()
 	return c.supervise(func(res *Result) {
+		res.Truncated = "replayed a single schedule"
 		// Walk the schedule one step at a time so that a violation part-way
 		// along it is reported where it happens.
 		for d := 0; d <= len(prefix); d++ {
@@ -130,10 +137,9 @@ func (c *config) replay(model func(), prefix []int32) *Result {
 				res.Violation = c.violation(model, prefix[:d], fail)
 				return
 			}
-			if d < len(prefix) && int(prefix[d]) >= out.choices {
-				panic(modelErrorf("the replay token does not fit this model: step %d picks transition %d but only %d are enabled there. The model has changed since the token was recorded", d+1, prefix[d], out.choices))
+			if d < len(prefix) && int(prefix[d].idx) >= len(out.choices) {
+				panic(modelErrorf("the replay token does not fit this model: step %d picks transition %d but only %d are enabled there. The model has changed since the token was recorded", d+1, prefix[d].idx, len(out.choices)))
 			}
 		}
-		res.Truncated = "replayed a single schedule"
 	})
 }

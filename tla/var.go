@@ -2,7 +2,6 @@ package tla
 
 import (
 	"bytes"
-	"fmt"
 )
 
 // Var is a variable shared between model goroutines. Every Load, Store,
@@ -52,7 +51,7 @@ func (v *Var[T]) Load() T {
 	var out T
 	r.step("Var.Load", c.obj, "load "+c.obj.label(), always, func() (string, []byte) {
 		out = deepCopy(c.v)
-		return fmt.Sprintf("load %s = %s", c.obj.label(), show(out)), encodeOne(out)
+		return c.run.say("load %s = %s", c.obj.label(), lazy(out)), encodeOne(out)
 	})
 	return out
 }
@@ -64,7 +63,7 @@ func (v *Var[T]) Store(x T) {
 	x = deepCopy(x)
 	r.step("Var.Store", c.obj, "store "+c.obj.label(), always, func() (string, []byte) {
 		c.v = x
-		return fmt.Sprintf("store %s = %s", c.obj.label(), show(x)), nil
+		return c.run.say("store %s = %s", c.obj.label(), lazy(x)), nil
 	})
 }
 
@@ -78,7 +77,7 @@ func (v *Var[T]) Update(f func(T) T) T {
 		old := c.v
 		c.v = deepCopy(f(deepCopy(old)))
 		out = deepCopy(c.v)
-		return fmt.Sprintf("update %s: %s -> %s", c.obj.label(), show(old), show(out)), encodeOne(out)
+		return c.run.say("update %s: %s -> %s", c.obj.label(), lazy(old), lazy(out)), encodeOne(out)
 	})
 	return out
 }
@@ -95,9 +94,9 @@ func (v *Var[T]) CompareAndSwap(old, new T) bool {
 		swapped = bytes.Equal(encodeOne(c.v), want)
 		if swapped {
 			c.v = new
-			return fmt.Sprintf("compare-and-swap %s: %s -> %s", c.obj.label(), show(old), show(new)), []byte{1}
+			return c.run.say("compare-and-swap %s: %s -> %s", c.obj.label(), lazy(old), lazy(new)), []byte{1}
 		}
-		return fmt.Sprintf("compare-and-swap %s failed: is %s, expected %s", c.obj.label(), show(c.v), show(old)), []byte{0}
+		return c.run.say("compare-and-swap %s failed: is %s, expected %s", c.obj.label(), lazy(c.v), lazy(old)), []byte{0}
 	})
 	return swapped
 }

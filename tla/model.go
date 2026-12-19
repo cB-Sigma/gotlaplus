@@ -72,7 +72,7 @@ func Choose[T any](options ...T) T {
 	o := &op{at: r.here(), alts: make([]alt, len(options))}
 	for i := range options {
 		o.alts[i] = alt{verb: "choose", ready: always, fire: func() (string, []byte) {
-			return "choose " + show(options[i]), encodeOne(i)
+			return r.say("choose %v", lazy(options[i])), encodeOne(i)
 		}}
 	}
 	i, ok := r.do("Choose", o)

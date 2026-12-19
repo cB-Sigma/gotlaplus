@@ -1,7 +1,6 @@
 package tla
 
 import (
-	"fmt"
 	"iter"
 	"strings"
 )
@@ -72,10 +71,10 @@ func (c *chanCore) sendAlt(v any) alt {
 		fire: func() (string, []byte) {
 			if c.closed {
 				c.run.cur0().panicMsg = "send on closed channel " + c.obj.label()
-				return fmt.Sprintf("send %s <- %s on a closed channel", c.obj.label(), show(v)), []byte{2}
+				return c.run.say("send %s <- %s on a closed channel", c.obj.label(), lazy(v)), []byte{2}
 			}
 			c.buf = append(c.buf, v)
-			return fmt.Sprintf("send %s <- %s", c.obj.label(), show(v)), nil
+			return c.run.say("send %s <- %s", c.obj.label(), lazy(v)), nil
 		},
 	}
 }
@@ -89,10 +88,10 @@ func (c *chanCore) recvAlt(deliver func(v any, ok bool)) alt {
 				v := c.buf[0]
 				c.buf = append([]any(nil), c.buf[1:]...)
 				deliver(v, true)
-				return fmt.Sprintf("receive %s -> %s", c.obj.label(), show(v)), append(encodeOne(v), 1)
+				return c.run.say("receive %s -> %s", c.obj.label(), lazy(v)), append(encodeOne(v), 1)
 			}
 			deliver(nil, false)
-			return fmt.Sprintf("receive %s -> closed", c.obj.label()), []byte{0}
+			return c.run.say("receive %s -> closed", c.obj.label()), []byte{0}
 		},
 	}
 }
@@ -145,7 +144,7 @@ func (ch *Chan[T]) Len() int {
 	var n int
 	r.step("Chan.Len", c.obj, "len "+c.obj.label(), always, func() (string, []byte) {
 		n = len(c.buf)
-		return fmt.Sprintf("len %s = %d", c.obj.label(), n), encodeOne(n)
+		return c.run.say("len %s = %d", c.obj.label(), n), encodeOne(n)
 	})
 	return n
 }

@@ -117,9 +117,9 @@ func (m *RWMutex) core(r *run) *rwCore {
 			case c.writer:
 				return "write-locked"
 			case c.pending:
-				return fmt.Sprintf("%d readers, writer waiting", c.readers)
+				return c.run.say("%d readers, writer waiting", c.readers)
 			case c.readers > 0:
-				return fmt.Sprintf("%d readers", c.readers)
+				return c.run.say("%d readers", c.readers)
 			}
 			return "unlocked"
 		})
@@ -223,7 +223,7 @@ func (w *WaitGroup) Add(delta int) {
 		if c.n < 0 {
 			r.cur0().panicMsg = "negative WaitGroup counter on " + c.obj.label()
 		}
-		return fmt.Sprintf("%s.Add(%d) = %d", c.obj.label(), delta, c.n), nil
+		return c.run.say("%s.Add(%d) = %d", c.obj.label(), delta, c.n), nil
 	})
 }
 
@@ -236,7 +236,7 @@ func (w *WaitGroup) Done() {
 		if c.n < 0 {
 			r.cur0().panicMsg = "negative WaitGroup counter on " + c.obj.label()
 		}
-		return fmt.Sprintf("%s.Done() = %d", c.obj.label(), c.n), nil
+		return c.run.say("%s.Done() = %d", c.obj.label(), c.n), nil
 	})
 }
 

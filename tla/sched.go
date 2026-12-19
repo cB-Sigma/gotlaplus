@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"runtime"
 	"runtime/debug"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,7 +42,7 @@ func (c callers) location() string {
 		if f.PC == 0 {
 			return ""
 		}
-		if strings.HasPrefix(f.Function, "runtime.") {
+		if strings.HasPrefix(f.Function, "runtime.") || strings.HasPrefix(f.Function, "iter.") {
 			return ""
 		}
 		if !strings.HasPrefix(f.Function, pkgPrefix) || strings.HasSuffix(f.File, "_test.go") {
@@ -98,6 +97,12 @@ type alt struct {
 	ready func() bool
 	fire  func() (desc string, obs []byte)
 
+	// An alt whose effect is itself a choice (which waiter a Signal wakes)
+	// reports how many variants it has in the current state; fireN applies
+	// one of them.
+	variants func() int
+	fireN    func(k int) (desc string, obs []byte)
+
 	// Channel alts are matched by the scheduler: an unbuffered send needs a
 	// partner goroutine with a receive alt on the same channel.
 	send    *chanCore
@@ -127,6 +132,7 @@ type proc struct {
 	pending  *op
 	chosen   int
 	panicMsg string
+	last     atomic.Pointer[op] // most recent operation, for the watchdog
 	hist     digest
 	kids     int
 	objs     int
@@ -159,10 +165,11 @@ type invariant struct {
 // choice is one enabled transition: goroutine p takes alt; for a rendezvous,
 // partner q simultaneously takes qalt.
 type choice struct {
-	p    *proc
-	alt  int
-	q    *proc
-	qalt int
+	p       *proc
+	alt     int
+	q       *proc
+	qalt    int
+	variant int
 }
 
 type run struct {
@@ -178,8 +185,10 @@ type run struct {
 	aborting bool
 	failure  *failure
 	foreign  atomic.Pointer[failure]
-	checkID  bool // verify callers are goroutines this run controls
-	locate   bool // capture call sites
+	checkID  bool      // verify callers are goroutines this run controls
+	locate   bool      // capture call sites
+	record   bool      // build trace descriptions
+	shown    []*object // objects in creation order, for traces
 	kinds    map[string]int
 	enc      encoder
 }
@@ -208,7 +217,14 @@ func (r *run) register(kind, name string, enc func(*encoder), show func() string
 		r.cur.objs++
 		o.id = fmt.Sprintf("%s#%d", r.cur.id, r.cur.objs)
 	}
+	// Keep objs ordered by id so fingerprints need no sorting.
+	i := len(r.objs)
 	r.objs = append(r.objs, o)
+	for ; i > 0 && r.objs[i-1].id > o.id; i-- {
+		r.objs[i] = r.objs[i-1]
+	}
+	r.objs[i] = o
+	r.shown = append(r.shown, o)
 	return o
 }
 
@@ -224,7 +240,13 @@ func (r *run) spawn(name string, fn func()) *proc {
 			p.name = "g" + strings.TrimPrefix(p.id, "0.")
 		}
 	}
+	// Keep procs ordered by id: that order is the canonical one.
+	i := len(r.procs)
 	r.procs = append(r.procs, p)
+	for ; i > 0 && r.procs[i-1].id > p.id; i-- {
+		r.procs[i] = r.procs[i-1]
+	}
+	r.procs[i] = p
 	r.fresh = append(r.fresh, p)
 	return p
 }
@@ -296,6 +318,9 @@ func (r *run) do(what string, o *op) (chosen int, ok bool) {
 	if p.exiting {
 		return 0, false
 	}
+	if r.locate {
+		p.last.Store(o)
+	}
 	if r.aborting {
 		p.exiting = true
 		panic(unwind{})
@@ -322,6 +347,14 @@ func (r *run) step(what string, o *object, verb string, ready func() bool, fire 
 
 func always() bool { return true }
 
+// say formats a trace description, but only in executions that record one.
+func (r *run) say(format string, args ...any) string {
+	if !r.record {
+		return ""
+	}
+	return fmt.Sprintf(format, args...)
+}
+
 // cur0 is the goroutine whose operation is being applied; effects use it to
 // make that goroutine panic when it resumes.
 func (r *run) cur0() *proc { return r.firing }
@@ -331,7 +364,8 @@ func (r *run) cur0() *proc { return r.firing }
 // that, so starting it is not a separate transition.
 func (r *run) resume(p *proc) {
 	r.cur = p
-	r.cfg.beat(p)
+	r.cfg.running.Store(p)
+	r.cfg.progress.Add(1)
 	if !p.started {
 		p.started = true
 		p.next, p.stop = iter.Pull(func(yield func(struct{}) bool) {
@@ -358,7 +392,7 @@ func (r *run) abort() {
 		}
 		if !p.done {
 			r.cur = p
-			r.cfg.beat(p)
+			r.cfg.progress.Add(1)
 			p.next()
 		}
 		p.stop()
@@ -372,7 +406,6 @@ func (r *run) sortedProcs() []*proc {
 			ps = append(ps, p)
 		}
 	}
-	sort.Slice(ps, func(i, j int) bool { return ps[i].id < ps[j].id })
 	return ps
 }
 
@@ -380,9 +413,12 @@ func (r *run) sortedProcs() []*proc {
 // canonical order so that an index into it identifies the same transition in
 // every execution that reaches this state.
 func (r *run) enabled() []choice {
-	ps := r.sortedProcs()
+	ps := r.procs
 	var out []choice
 	for _, p := range ps {
+		if p.done {
+			continue
+		}
 		def := -1
 		solo := false
 		for i := range p.pending.alts {
@@ -392,7 +428,7 @@ func (r *run) enabled() []choice {
 				def = i
 			case a.send != nil && !a.send.closed && a.send.cap == 0:
 				for _, q := range ps {
-					if q == p {
+					if q == p || q.done {
 						continue
 					}
 					for j := range q.pending.alts {
@@ -403,7 +439,13 @@ func (r *run) enabled() []choice {
 				}
 			case a.ready():
 				solo = true
-				out = append(out, choice{p: p, alt: i})
+				n := 1
+				if a.variants != nil {
+					n = max(a.variants(), 1)
+				}
+				for k := 0; k < n; k++ {
+					out = append(out, choice{p: p, alt: i, variant: k})
+				}
 			}
 		}
 		// default runs when no case can proceed on its own. A rendezvous
@@ -420,7 +462,9 @@ func (r *run) enabled() []choice {
 // next operations. It returns the trace description of what happened.
 func (r *run) fire(c choice) (who, what, where string) {
 	a := &c.p.pending.alts[c.alt]
-	who, where = c.p.name, c.p.pending.at.location()
+	if r.record {
+		who, where = c.p.name, c.p.pending.at.location()
+	}
 	if c.q != nil {
 		b := &c.q.pending.alts[c.qalt]
 		v := a.sendVal
@@ -429,10 +473,18 @@ func (r *run) fire(c choice) (who, what, where string) {
 		c.p.observe(a, nil)
 		c.q.observe(b, append(enc, 1))
 		c.q.chosen = c.qalt
-		what = fmt.Sprintf("send %s <- %s, received by %s at %s", a.obj.label(), show(v), c.q.name, c.q.pending.at.location())
+		if r.record {
+			what = fmt.Sprintf("send %s <- %s, received by %s at %s", a.obj.label(), show(v), c.q.name, c.q.pending.at.location())
+		}
 	} else {
 		r.firing = c.p
-		desc, obs := a.fire()
+		var desc string
+		var obs []byte
+		if a.fireN != nil {
+			desc, obs = a.fireN(c.variant)
+		} else {
+			desc, obs = a.fire()
+		}
 		c.p.observe(a, obs)
 		what = desc
 	}
@@ -481,15 +533,11 @@ func (r *run) evalInvariant(inv invariant) (ok bool) {
 func (r *run) fingerprint() digest {
 	e := &r.enc
 	e.reset()
-	objs := append([]*object(nil), r.objs...)
-	sort.Slice(objs, func(i, j int) bool { return objs[i].id < objs[j].id })
-	for _, o := range objs {
+	for _, o := range r.objs {
 		e.string(o.id)
 		o.enc(e)
 	}
-	ps := append([]*proc(nil), r.procs...)
-	sort.Slice(ps, func(i, j int) bool { return ps[i].id < ps[j].id })
-	for _, p := range ps {
+	for _, p := range r.procs {
 		e.string(p.id)
 		e.bool(p.done)
 		e.raw(p.hist[:])
@@ -499,7 +547,7 @@ func (r *run) fingerprint() digest {
 
 func (r *run) snapshot() []VarState {
 	var out []VarState
-	for _, o := range r.objs {
+	for _, o := range r.shown {
 		if o.show == nil {
 			continue
 		}
@@ -527,7 +575,7 @@ func (r *run) blocked() []string {
 // it ended in.
 type outcome struct {
 	fp       digest
-	choices  int
+	choices  []choiceKey
 	fail     *failure
 	blocked  []string
 	steps    []Step
@@ -537,8 +585,56 @@ type outcome struct {
 // exec runs the model from the start, following prefix. If parent is non-nil
 // the state before the last step must fingerprint to it; a mismatch means the
 // model did not behave the same way twice.
-func (c *config) exec(model func(), prefix []int32, parent *digest, record bool) (out outcome) {
-	r := &run{cfg: c, checkID: c.execs < 16, locate: record || c.execs < 16}
+// choiceKey names a transition by the goroutines involved rather than by its
+// index among the enabled ones, so that following a known schedule does not
+// need the enabled set recomputed at every step.
+type choiceKey struct {
+	p, q               string
+	alt, qalt, variant int32
+}
+
+func (r *run) find(id string) *proc {
+	for _, p := range r.procs {
+		if p.id == id {
+			return p
+		}
+	}
+	return nil
+}
+
+// resolve turns a key back into a choice, or reports that the model no longer
+// offers that transition.
+func (r *run) resolve(k choiceKey) (choice, bool) {
+	c := choice{p: r.find(k.p), alt: int(k.alt), qalt: int(k.qalt), variant: int(k.variant)}
+	if c.p == nil || c.p.done || c.alt >= len(c.p.pending.alts) {
+		return c, false
+	}
+	if k.q != "" {
+		c.q = r.find(k.q)
+		if c.q == nil || c.q.done || c.qalt >= len(c.q.pending.alts) {
+			return c, false
+		}
+	}
+	return c, true
+}
+
+func keyOf(c choice) choiceKey {
+	k := choiceKey{p: c.p.id, alt: int32(c.alt), qalt: int32(c.qalt), variant: int32(c.variant)}
+	if c.q != nil {
+		k.q = c.q.id
+	}
+	return k
+}
+
+// pick is one step of a schedule: a key when the search already knows the
+// transition, otherwise an index into the enabled set (replay tokens).
+type pick struct {
+	idx int32
+	key *choiceKey
+}
+
+func (c *config) exec(model func(), prefix []pick, parent *digest, record bool) (out outcome) {
+	r := &run{cfg: c, checkID: c.execs < 16, locate: record || c.execs < 16, record: record}
 	c.execs++
 	active.Store(r)
 	defer func() {
@@ -553,7 +649,7 @@ func (c *config) exec(model func(), prefix []int32, parent *digest, record bool)
 	if record {
 		out.steps = append(out.steps, Step{Goroutine: "", Op: "initial state", State: r.snapshot()})
 	}
-	for i, pick := range prefix {
+	for i, pk := range prefix {
 		if r.failure != nil {
 			panic(nondeterminism("a failure (%s) appeared %d steps earlier than in the previous execution", r.failure.describe(), len(prefix)-i))
 		}
@@ -563,11 +659,20 @@ func (c *config) exec(model func(), prefix []int32, parent *digest, record bool)
 				panic(nondeterminism("the state after %d steps differs from the previous execution of the same schedule", i))
 			}
 		}
-		en := r.enabled()
-		if int(pick) >= len(en) {
-			panic(nondeterminism("step %d wants transition %d but only %d are enabled", i+1, pick, len(en)))
+		var ch choice
+		if pk.key != nil {
+			var ok bool
+			if ch, ok = r.resolve(*pk.key); !ok {
+				panic(nondeterminism("step %d is not possible in this execution although it was in the previous one", i+1))
+			}
+		} else {
+			en := r.enabled()
+			if int(pk.idx) >= len(en) {
+				panic(modelErrorf("the replay token does not fit this model: step %d picks transition %d but only %d are enabled there. The model has changed since the token was recorded", i+1, pk.idx, len(en)))
+			}
+			ch = en[pk.idx]
 		}
-		who, what, where := r.fire(en[pick])
+		who, what, where := r.fire(ch)
 		r.settle(last)
 		if record {
 			out.steps = append(out.steps, Step{Index: i + 1, Goroutine: who, Op: what, Location: where, State: r.snapshot()})
@@ -576,7 +681,10 @@ func (c *config) exec(model func(), prefix []int32, parent *digest, record bool)
 	out.fail = r.failure
 	if out.fail == nil {
 		en := r.enabled()
-		out.choices = len(en)
+		out.choices = make([]choiceKey, len(en))
+		for i, ch := range en {
+			out.choices[i] = keyOf(ch)
+		}
 		out.finished = len(r.sortedProcs()) == 0
 		if len(en) == 0 && !out.finished {
 			out.blocked = r.blocked()

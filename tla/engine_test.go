@@ -647,3 +647,64 @@ func TestChecksCanFollowOneAnother(t *testing.T) {
 		})
 	}
 }
+
+func TestCondSignalWakesExactlyOneWaiter(t *testing.T) {
+	// Two waiters, one Signal: one of them is left waiting, and the checker
+	// must explore both choices of who is woken.
+	woken := map[string]bool{}
+	res := tla.Run(func() {
+		mu := tla.NewMutex("mu")
+		cond := tla.NewCond("cond", mu)
+		ready := tla.NewVar("ready", 0)
+		for _, name := range []string{"a", "b"} {
+			tla.GoNamed(name, func() {
+				mu.Lock()
+				ready.Update(func(n int) int { return n + 1 })
+				cond.Wait()
+				woken[name] = true
+				mu.Unlock()
+			})
+		}
+		for {
+			mu.Lock()
+			n := ready.Load()
+			mu.Unlock()
+			if n == 2 {
+				break
+			}
+		}
+		// Both have joined the waiters: each did so before releasing mu.
+		mu.Lock()
+		cond.Signal()
+		mu.Unlock()
+	}, tla.IgnoreDeadlock(), tla.MaxDepth(40))
+	if res.Err != nil || res.Violation != nil {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	if !woken["a"] || !woken["b"] {
+		t.Errorf("Signal only ever woke %v", woken)
+	}
+}
+
+func TestCondBroadcast(t *testing.T) {
+	pass(t, func() {
+		mu := tla.NewMutex("mu")
+		cond := tla.NewCond("cond", mu)
+		open := tla.NewVar("open", false)
+		var wg tla.WaitGroup
+		for g := 0; g < 2; g++ {
+			wg.Go(func() {
+				mu.Lock()
+				for !open.Load() {
+					cond.Wait()
+				}
+				mu.Unlock()
+			})
+		}
+		mu.Lock()
+		open.Store(true)
+		cond.Broadcast()
+		mu.Unlock()
+		wg.Wait()
+	})
+}

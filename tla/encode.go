@@ -2,9 +2,9 @@ package tla
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"hash/maphash"
 	"math"
 	"reflect"
 	"sort"
@@ -14,10 +14,14 @@ import (
 // digest is a 128-bit state or history fingerprint.
 type digest [16]byte
 
+// Fingerprints only need to be stable within one process, so a seeded
+// non-cryptographic hash is enough; two independent seeds give 128 bits.
+var seedA, seedB = maphash.MakeSeed(), maphash.MakeSeed()
+
 func sum(b []byte) digest {
-	s := sha256.Sum256(b)
 	var d digest
-	copy(d[:], s[:16])
+	binary.LittleEndian.PutUint64(d[:8], maphash.Bytes(seedA, b))
+	binary.LittleEndian.PutUint64(d[8:], maphash.Bytes(seedB, b))
 	return d
 }
 
@@ -263,3 +267,10 @@ func copyInto(dst, src reflect.Value, depth int) {
 }
 
 func show(v any) string { return fmt.Sprintf("%v", v) }
+
+// lazyValue defers formatting a value until a trace is actually printed.
+type lazyValue struct{ v any }
+
+func (l lazyValue) String() string { return show(l.v) }
+
+func lazy(v any) lazyValue { return lazyValue{v} }
