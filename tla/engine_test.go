@@ -835,3 +835,22 @@ func TestGoStatementThatBlocksTheModelIsReportedQuickly(t *testing.T) {
 		}
 	}
 }
+
+func TestCondOnTheReadSideOfAnRWMutex(t *testing.T) {
+	pass(t, func() {
+		rw := tla.NewRWMutex("rw")
+		ready := tla.NewVar("ready", false)
+		cond := tla.NewCond("changed", rw.RLocker())
+		tla.Go(func() {
+			rw.Lock()
+			ready.Store(true)
+			rw.Unlock()
+			cond.Broadcast()
+		})
+		rw.RLock()
+		for !ready.Load() {
+			cond.Wait()
+		}
+		rw.RUnlock()
+	})
+}

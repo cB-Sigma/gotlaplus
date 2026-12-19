@@ -326,3 +326,12 @@ func (o *Once) Do(f func()) {
 	})
 	f()
 }
+
+// RLocker returns a Locker whose Lock and Unlock call rw.RLock and
+// rw.RUnlock, like sync.RWMutex.RLocker.
+func (rw *RWMutex) RLocker() Locker { return (*rlocker)(rw) }
+
+type rlocker RWMutex
+
+func (r *rlocker) Lock()   { (*RWMutex)(r).RLock() }
+func (r *rlocker) Unlock() { (*RWMutex)(r).RUnlock() }
