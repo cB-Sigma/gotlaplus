@@ -56,12 +56,12 @@
   <main class="doc">
     <h1>Real bugs</h1>
     <p class="lede">&lt;!--bugs:count--&gt; concurrency bugs that were reported and fixed in Kubernetes, Docker, etcd, CockroachDB, gRPC and other Go projects, each written as a model that the checker fails before the fix and passes after it.</p>
-    <p>The four <a href="../examples/">examples</a> are textbook problems. This page is the other kind of evidence: bugs that real projects shipped, noticed and fixed.</p>
+    <p>The <a href="../examples/">examples</a> are textbook problems. This page is the other kind of evidence: bugs that real projects shipped, noticed and fixed.</p>
 <h2 id="what-was-done">What was done</h2>
 <p>For each bug there is a package under <a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs"><code>examples/realbugs</code></a> with one function, <code>Model(fixed bool)</code>. With <code>fixed</code> false it is the design as it was before the upstream fix; with <code>fixed</code> true the upstream fix is applied. Each package has two tests:</p>
 <ul>
 <li>the checker must find a violation in the buggy model, and</li>
-<li>the fixed model must pass an exhaustive check.</li>
+<li>the fixed model must pass, with every order tried.</li>
 </ul>
 <p>All 176 pairs hold, and CI runs them on every commit.</p>
 <table>

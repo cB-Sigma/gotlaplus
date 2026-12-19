@@ -1,5 +1,5 @@
 title: Examples
-summary: Four small models, each with a broken variant and a fixed one. All of them live in the repository and run with go test ./examples/...
+summary: Five small models, each with a broken variant and a fixed one. All of them live in the repository and run with go test ./examples/...
 section: Guide
 order: 5
 ---
@@ -75,6 +75,14 @@ The property is atomicity, as an [invariant](../properties/#invariants): no part
 The broken variant has an impatient participant. After voting yes it checks for the decision with a `select` that has a default case, and if nothing has arrived it aborts on its own. The [trace](../traces/#anatomy-of-a-trace) shows the result: the coordinator has two yes votes and commits the other participant.
 
 Once a participant has voted yes it can no longer decide alone. It has to wait for the coordinator, and the fixed variant does.
+
+## Ring buffer (no goroutines)
+
+[`examples/ringbuffer`](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/ringbuffer)
+
+A fixed-size queue checked against a plain slice. There is one goroutine. The model uses `tla.Choose` to pick `Push` or `Pop` and the value to push, six times over, so the checker tries every sequence of six calls. The broken `Len` subtracts the read position from the write position, which goes negative once the write position has wrapped: push, push, pop, push. Found in 7 steps.
+
+Use this shape for any type with state and a handful of methods. The search covers every sequence up to the length you pick, and no further.
 
 ## Sizes and times
 

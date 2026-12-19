@@ -188,7 +188,7 @@ func main() {
 	// llms.txt: the whole documentation as plain Markdown, for tools that
 	// read docs rather than render them.
 	var all strings.Builder
-	all.WriteString("# gotlaplus\n\n> A model checker for Go, in the spirit of TLA+. Source: https://github.com/cB-Sigma/gotlaplus\n")
+	all.WriteString("# gotlaplus\n\n> Model check Go code. You write a small Go test of one piece of a program, using the tla package in place of sync, channels and the go statement. gotlaplus runs it in every order its goroutines and tla.Choose calls allow, and prints the shortest sequence of steps that fails. Source: https://github.com/cB-Sigma/gotlaplus\n")
 	for _, p := range pages {
 		fmt.Fprintf(&all, "\n\n---\n\n# %s\n\n%s", p.Title, strings.TrimSpace(p.Raw))
 	}

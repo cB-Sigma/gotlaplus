@@ -1,4 +1,4 @@
-// Package tla is a model checker for concurrent Go.
+// Package tla is a model checker for Go.
 //
 // A model is an ordinary Go function that uses the drop-in equivalents in
 // this package instead of goroutines, channels and sync primitives. Check

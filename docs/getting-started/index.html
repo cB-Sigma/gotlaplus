@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Getting started · gotlaplus</title>
-<meta name="description" content="Install the package, write a first model, break it, fix it.">
+<meta name="description" content="Install the package, write a first test, watch it fail, fix it.">
 <link rel="stylesheet" href="../style.css">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c2410c'/%3E%3Cpath d='M9 22V10h14M16 10v12' stroke='%23fff' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
 </head>
@@ -55,12 +55,12 @@
   </aside>
   <main class="doc">
     <h1>Getting started</h1>
-    <p class="lede">Install the package, write a first model, break it, fix it.</p>
+    <p class="lede">Install the package, write a first test, watch it fail, fix it.</p>
     <h2 id="install">Install</h2>
 <pre class="chroma"><code><span class="line"><span class="cl">go get github.com/cB-Sigma/gotlaplus
 </span></span></code></pre><p>You need Go 1.23 or newer. The checker is a library with no dependencies.</p>
-<h2 id="a-first-model">A first model</h2>
-<p>A model is a function. Inside it you use the <code>tla</code> package's versions of Go's concurrency primitives, so the checker can see every operation and decide what runs next.</p>
+<h2 id="a-first-test">A first test</h2>
+<p>You write an ordinary Go test and hand a function to <code>tla.Check</code>. Inside that function you use the <code>tla</code> package's versions of mutexes, channels and <code>go</code>, so that gotlaplus can see each step and decide which goroutine takes the next one. The docs call this function a <strong>model</strong>: a small stand-in for the piece of your program you want checked.</p>
 <p>Here are two goroutines incrementing a counter without a lock:</p>
 <pre class="chroma"><code><span class="line"><span class="cl"><span class="kn">package</span> <span class="nx">counter</span>
 </span></span><span class="line"><span class="cl">
@@ -87,7 +87,7 @@
 </span></span><span class="line"><span class="cl">		<span class="nx">tla</span><span class="p">.</span><span class="nf">Assert</span><span class="p">(</span><span class="nx">got</span> <span class="o">==</span> <span class="mi">2</span><span class="p">,</span> <span class="s">&#34;lost update: count is %d after 2 increments&#34;</span><span class="p">,</span> <span class="nx">got</span><span class="p">)</span>
 </span></span><span class="line"><span class="cl">	<span class="p">})</span>
 </span></span><span class="line"><span class="cl"><span class="p">}</span>
-</span></span></code></pre><p><code>tla.Check</code> runs the function many times, once per schedule it needs to look at, and fails the test if any of them breaks a property. Run it:</p>
+</span></span></code></pre><p><code>tla.Check</code> runs the function many times, each time letting the goroutines take their steps in a different order, and fails the test if any order goes wrong. Run it:</p>
 <pre class="chroma"><code><span class="line"><span class="cl">go <span class="nb">test</span>
 </span></span></code></pre><pre><code>--- FAIL: TestCounter (0.00s)
     counter_test.go:10: tla: assertion failed: lost update: count is 1 after 2 increments (counter_test.go:23)
@@ -115,6 +115,12 @@
         or pin it in a test:   tla.Replay(t, &quot;v1:0.0.0.1.0.0.0.0.0.0&quot;, model)
 </code></pre>
 <p>Steps 3 and 4 are the bug: both goroutines read 0 before either writes. Each then stores 1, and one increment is gone.</p>
+<p>Three words in that output come up everywhere in these docs:</p>
+<ul>
+<li>A <strong>schedule</strong> is one particular order in which the goroutines took their steps. This one has 10 steps, and it is the shortest that fails.</li>
+<li>A <strong>state</strong> is a snapshot: the value of every <code>tla</code> variable, lock and channel, and where each goroutine has got to. &quot;38 states explored&quot; means the checker saw 38 different snapshots before it found the bad one.</li>
+<li>A <strong>trace</strong> is the list of steps printed above.</li>
+</ul>
 <h2 id="fix-it">Fix it</h2>
 <p>Put a mutex around the read and the write:</p>
 <pre class="chroma"><code><span class="line"><span class="cl"><span class="kd">var</span> <span class="nx">mu</span> <span class="nx">tla</span><span class="p">.</span><span class="nx">Mutex</span>
@@ -125,19 +131,20 @@
 </span></span><span class="line"><span class="cl">	<span class="nx">count</span><span class="p">.</span><span class="nf">Store</span><span class="p">(</span><span class="nx">v</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span>
 </span></span><span class="line"><span class="cl">	<span class="nx">mu</span><span class="p">.</span><span class="nf">Unlock</span><span class="p">()</span>
 </span></span><span class="line"><span class="cl"><span class="p">})</span>
-</span></span></code></pre><p>The test passes. The checker visited all 42 states this model can reach, and none of them failed the assertion or deadlocked.</p>
+</span></span></code></pre><p>The test passes. That means every order was tried (42 states in all), and in none of them did the check fail or the goroutines get stuck.</p>
 <h2 id="checking-and-running">Checking and running</h2>
 <p>There are two ways to run a model.</p>
-<p><code>tla.Check(t, model)</code> is for tests that should pass. It fails <code>t</code> with the trace if a property breaks, if the search couldn't finish within its bounds, or if the model itself is malformed.</p>
-<p><code>tla.Run(model)</code> returns a <code>*tla.Result</code> and leaves the judgement to you. Use it when a violation is what you expect, for example to keep a known-bad variant around as documentation:</p>
+<p><code>tla.Check(t, model)</code> is for tests that should pass. It fails <code>t</code> with the trace if something goes wrong in any order, if there were too many orders to finish (it never reports a pass it didn't earn), or if the model breaks one of the rules.</p>
+<p><code>tla.Run(model)</code> returns a <code>*tla.Result</code> and leaves the judgement to you. Use it when a failure is what you expect, for example to keep a known-bad version around as documentation:</p>
 <pre class="chroma"><code><span class="line"><span class="cl"><span class="kd">func</span> <span class="nf">TestNaiveTableDeadlocks</span><span class="p">(</span><span class="nx">t</span> <span class="o">*</span><span class="nx">testing</span><span class="p">.</span><span class="nx">T</span><span class="p">)</span> <span class="p">{</span>
 </span></span><span class="line"><span class="cl">	<span class="nx">res</span> <span class="o">:=</span> <span class="nx">tla</span><span class="p">.</span><span class="nf">Run</span><span class="p">(</span><span class="nx">philosophers</span><span class="p">.</span><span class="nf">Table</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="kc">false</span><span class="p">))</span>
 </span></span><span class="line"><span class="cl">	<span class="k">if</span> <span class="nx">res</span><span class="p">.</span><span class="nx">Violation</span> <span class="o">==</span> <span class="kc">nil</span> <span class="o">||</span> <span class="nx">res</span><span class="p">.</span><span class="nx">Violation</span><span class="p">.</span><span class="nx">Kind</span> <span class="o">!=</span> <span class="nx">tla</span><span class="p">.</span><span class="nx">Deadlock</span> <span class="p">{</span>
 </span></span><span class="line"><span class="cl">		<span class="nx">t</span><span class="p">.</span><span class="nf">Fatalf</span><span class="p">(</span><span class="s">&#34;expected a deadlock, got %+v&#34;</span><span class="p">,</span> <span class="nx">res</span><span class="p">)</span>
 </span></span><span class="line"><span class="cl">	<span class="p">}</span>
 </span></span><span class="line"><span class="cl"><span class="p">}</span>
-</span></span></code></pre><h2 id="keep-models-small">Keep models small</h2>
-<p>The number of interleavings grows very quickly with the number of goroutines and steps. Most design bugs already show up in tiny configurations: two or three goroutines, a queue of capacity one, a couple of messages. Start there, and make the model bigger only once the small one passes.</p>
+</span></span></code></pre><h2 id="keep-it-small">Keep it small</h2>
+<p>The number of possible orders grows very quickly with the number of goroutines and steps. Most bugs of this kind already show up at tiny sizes: two or three goroutines, a queue that holds one item, a couple of messages. Start there, and make the test bigger only once the small one passes.</p>
+<p>This is also why you check one piece and not a whole program. See <a href="../#why-a-small-test-and-not-my-whole-program">why a small test</a>.</p>
 <p>Next: <a href="../writing-models/">the primitives you can use in a model</a>.</p>
 
     <nav class="pager">

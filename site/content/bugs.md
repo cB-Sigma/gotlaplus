@@ -3,14 +3,14 @@ summary: <!--bugs:count--> concurrency bugs that were reported and fixed in Kube
 section: Guide
 order: 6
 ---
-The four [examples](../examples/) are textbook problems. This page is the other kind of evidence: bugs that real projects shipped, noticed and fixed.
+The [examples](../examples/) are textbook problems. This page is the other kind of evidence: bugs that real projects shipped, noticed and fixed.
 
 ## What was done
 
 For each bug there is a package under [`examples/realbugs`](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs) with one function, `Model(fixed bool)`. With `fixed` false it is the design as it was before the upstream fix; with `fixed` true the upstream fix is applied. Each package has two tests:
 
 - the checker must find a violation in the buggy model, and
-- the fixed model must pass an exhaustive check.
+- the fixed model must pass, with every order tried.
 
 All <!--bugs:count--> pairs hold, and CI runs them on every commit.
 

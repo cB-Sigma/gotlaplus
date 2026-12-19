@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Examples · gotlaplus</title>
-<meta name="description" content="Four small models, each with a broken variant and a fixed one. All of them live in the repository and run with go test ./examples/...">
+<meta name="description" content="Five small models, each with a broken variant and a fixed one. All of them live in the repository and run with go test ./examples/...">
 <link rel="stylesheet" href="../style.css">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c2410c'/%3E%3Cpath d='M9 22V10h14M16 10v12' stroke='%23fff' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
 </head>
@@ -55,7 +55,7 @@
   </aside>
   <main class="doc">
     <h1>Examples</h1>
-    <p class="lede">Four small models, each with a broken variant and a fixed one. All of them live in the repository and run with go test ./examples/...</p>
+    <p class="lede">Five small models, each with a broken variant and a fixed one. All of them live in the repository and run with go test ./examples/...</p>
     <p>Each example is a package under <a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples"><code>examples/</code></a>. Its tests check that the broken variant fails in the expected way and that the fixed one passes.</p>
 <h2 id="lost-update">Lost update</h2>
 <p><a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/lostupdate"><code>examples/lostupdate</code></a></p>
@@ -101,6 +101,10 @@ shortest schedule: 34 steps (1257 states explored)
 <p>The property is atomicity, as an <a href="../properties/#invariants">invariant</a>: no participant has committed while another has aborted.</p>
 <p>The broken variant has an impatient participant. After voting yes it checks for the decision with a <code>select</code> that has a default case, and if nothing has arrived it aborts on its own. The <a href="../traces/#anatomy-of-a-trace">trace</a> shows the result: the coordinator has two yes votes and commits the other participant.</p>
 <p>Once a participant has voted yes it can no longer decide alone. It has to wait for the coordinator, and the fixed variant does.</p>
+<h2 id="ring-buffer-no-goroutines">Ring buffer (no goroutines)</h2>
+<p><a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/ringbuffer"><code>examples/ringbuffer</code></a></p>
+<p>A fixed-size queue checked against a plain slice. There is one goroutine. The model uses <code>tla.Choose</code> to pick <code>Push</code> or <code>Pop</code> and the value to push, six times over, so the checker tries every sequence of six calls. The broken <code>Len</code> subtracts the read position from the write position, which goes negative once the write position has wrapped: push, push, pop, push. Found in 7 steps.</p>
+<p>Use this shape for any type with state and a handful of methods. The search covers every sequence up to the length you pick, and no further.</p>
 <h2 id="sizes-and-times">Sizes and times</h2>
 <p>Measured once each on one machine (Intel Xeon 2.1 GHz, Go 1.24). These are here to give a feel for scale, not as a benchmark.</p>
 <table>

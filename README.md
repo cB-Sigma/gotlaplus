@@ -3,19 +3,37 @@
 [![CI](https://github.com/cB-Sigma/gotlaplus/actions/workflows/ci.yml/badge.svg)](https://github.com/cB-Sigma/gotlaplus/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/cB-Sigma/gotlaplus/tla.svg)](https://pkg.go.dev/github.com/cB-Sigma/gotlaplus/tla)
 
-A model checker for Go. You describe a concurrent design as a small Go
-program, and gotlaplus runs it under every possible interleaving of its
-goroutines. When one of them deadlocks or breaks an invariant, you get the
-shortest schedule that does it.
+Model check Go code. gotlaplus runs your test in every order it could happen,
+and shows you the steps that break it.
 
-It is a library. Models are ordinary `go test` tests, and there is nothing
-else to install.
+1. Write a small Go test for the piece you're not sure about.
+2. `go test` runs it in every order the goroutines and inputs allow.
+3. If one order breaks it, you get that order, step by step.
+
+It is a library with no dependencies. There is nothing else to install.
 
 ```sh
 go get github.com/cB-Sigma/gotlaplus
 ```
 
 Docs: **https://cb-sigma.github.io/gotlaplus/**
+
+## Why a small test, and not my whole program?
+
+You don't point gotlaplus at a whole program. You write a short test of the
+one piece you're worried about: two goroutines and the queue between them, or
+a cache and the three methods that change it.
+
+To try every order, gotlaplus has to decide which goroutine moves next, so
+the test uses `tla.Mutex`, `tla.NewChan` and `tla.Go` where your code uses
+`sync.Mutex`, `make(chan)` and `go`. It runs the test again from the start for
+each order, and you can't do that with a real database write or network call.
+And the number of orders grows so fast that a whole program would never
+finish, while a small piece takes milliseconds.
+
+It isn't only for goroutines. [`examples/ringbuffer`](examples/ringbuffer) has
+none: gotlaplus picks which method to call next and with what argument, tries
+every sequence of calls, and finds the one where `Len` comes out wrong.
 
 ## An example
 
@@ -119,6 +137,7 @@ one, with tests that hold both to their expected result.
 
 | Example | The bug | Found after |
 | --- | --- | --- |
+| [`ringbuffer`](examples/ringbuffer) | no goroutines: a fixed-size queue whose `Len` is wrong after it wraps | 7 steps |
 | [`lostupdate`](examples/lostupdate) | unsynchronised read-modify-write | 10 steps |
 | [`boundedqueue`](examples/boundedqueue) | a blocking queue that calls `Signal` where it needs `Broadcast` | 34 steps |
 | [`philosophers`](examples/philosophers) | dining philosophers, everyone takes the left fork first | 6 steps |
@@ -167,8 +186,8 @@ ways and requires each to be caught.
 A pass means that no reachable state of *the model you wrote, at the size you
 wrote it,* breaks a property. It says nothing about code the model leaves out.
 
-- Safety only. Liveness ("this eventually happens") isn't checked yet, beyond
-  deadlock.
+- It checks that nothing bad happens. It doesn't yet check that something
+  good eventually does, apart from noticing a deadlock.
 - State spaces grow quickly, and there's no partial-order reduction yet. Three
   or four goroutines with a handful of steps each finish in well under a
   second. Larger models can take minutes.
@@ -196,7 +215,7 @@ so far, and a state that has been seen before isn't expanded again.
 
 ## Roadmap
 
-- Liveness and fairness.
+- Checking that something eventually happens (liveness), not only that nothing bad does.
 - Partial-order reduction, and a parallel search.
 - A translator that produces idiomatic TLA+ for a subset of Go.
 - A `go vet` analyzer for the modelling rules.

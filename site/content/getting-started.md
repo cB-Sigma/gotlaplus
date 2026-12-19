@@ -1,5 +1,5 @@
 title: Getting started
-summary: Install the package, write a first model, break it, fix it.
+summary: Install the package, write a first test, watch it fail, fix it.
 section: Guide
 order: 1
 ---
@@ -11,9 +11,9 @@ go get github.com/cB-Sigma/gotlaplus
 
 You need Go 1.23 or newer. The checker is a library with no dependencies.
 
-## A first model
+## A first test
 
-A model is a function. Inside it you use the `tla` package's versions of Go's concurrency primitives, so the checker can see every operation and decide what runs next.
+You write an ordinary Go test and hand a function to `tla.Check`. Inside that function you use the `tla` package's versions of mutexes, channels and `go`, so that gotlaplus can see each step and decide which goroutine takes the next one. The docs call this function a **model**: a small stand-in for the piece of your program you want checked.
 
 Here are two goroutines incrementing a counter without a lock:
 
@@ -45,7 +45,7 @@ func TestCounter(t *testing.T) {
 }
 ```
 
-`tla.Check` runs the function many times, once per schedule it needs to look at, and fails the test if any of them breaks a property. Run it:
+`tla.Check` runs the function many times, each time letting the goroutines take their steps in a different order, and fails the test if any order goes wrong. Run it:
 
 ```sh
 go test
@@ -80,6 +80,12 @@ go test
 
 Steps 3 and 4 are the bug: both goroutines read 0 before either writes. Each then stores 1, and one increment is gone.
 
+Three words in that output come up everywhere in these docs:
+
+- A **schedule** is one particular order in which the goroutines took their steps. This one has 10 steps, and it is the shortest that fails.
+- A **state** is a snapshot: the value of every `tla` variable, lock and channel, and where each goroutine has got to. "38 states explored" means the checker saw 38 different snapshots before it found the bad one.
+- A **trace** is the list of steps printed above.
+
 ## Fix it
 
 Put a mutex around the read and the write:
@@ -95,15 +101,15 @@ wg.Go(func() {
 })
 ```
 
-The test passes. The checker visited all 42 states this model can reach, and none of them failed the assertion or deadlocked.
+The test passes. That means every order was tried (42 states in all), and in none of them did the check fail or the goroutines get stuck.
 
 ## Checking and running
 
 There are two ways to run a model.
 
-`tla.Check(t, model)` is for tests that should pass. It fails `t` with the trace if a property breaks, if the search couldn't finish within its bounds, or if the model itself is malformed.
+`tla.Check(t, model)` is for tests that should pass. It fails `t` with the trace if something goes wrong in any order, if there were too many orders to finish (it never reports a pass it didn't earn), or if the model breaks one of the rules.
 
-`tla.Run(model)` returns a `*tla.Result` and leaves the judgement to you. Use it when a violation is what you expect, for example to keep a known-bad variant around as documentation:
+`tla.Run(model)` returns a `*tla.Result` and leaves the judgement to you. Use it when a failure is what you expect, for example to keep a known-bad version around as documentation:
 
 ```go
 func TestNaiveTableDeadlocks(t *testing.T) {
@@ -114,8 +120,10 @@ func TestNaiveTableDeadlocks(t *testing.T) {
 }
 ```
 
-## Keep models small
+## Keep it small
 
-The number of interleavings grows very quickly with the number of goroutines and steps. Most design bugs already show up in tiny configurations: two or three goroutines, a queue of capacity one, a couple of messages. Start there, and make the model bigger only once the small one passes.
+The number of possible orders grows very quickly with the number of goroutines and steps. Most bugs of this kind already show up at tiny sizes: two or three goroutines, a queue that holds one item, a couple of messages. Start there, and make the test bigger only once the small one passes.
+
+This is also why you check one piece and not a whole program. See [why a small test](../#why-a-small-test-and-not-my-whole-program).
 
 Next: [the primitives you can use in a model](../writing-models/).

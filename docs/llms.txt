@@ -1,52 +1,89 @@
 # gotlaplus
 
-> A model checker for Go, in the spirit of TLA+. Source: https://github.com/cB-Sigma/gotlaplus
+> Model check Go code. You write a small Go test of one piece of a program, using the tla package in place of sync, channels and the go statement. gotlaplus runs it in every order its goroutines and tla.Choose calls allow, and prints the shortest sequence of steps that fails. Source: https://github.com/cB-Sigma/gotlaplus
 
 
 ---
 
 # gotlaplus
 
-## Why
+## Why a small test, and not my whole program?
 
-Tests exercise one ordering of your goroutines. The race detector looks at the orderings that happened to occur. A model checker goes through all of them, which is how you find the bug that needs four things to happen in exactly the wrong order.
+You don't point gotlaplus at a whole program. You write a short test of the one piece you're worried about: two goroutines and the queue between them, or a cache and the three methods that change it.
 
-TLA+ is the usual tool for this. It works well, but the spec is written in another language and lives apart from the code. Here the model is a Go function and a failure is a failing test.
+There are three reasons. To try every order, gotlaplus has to decide which goroutine moves next, so the test uses `tla.Mutex`, `tla.NewChan` and `tla.Go` where your code uses `sync.Mutex`, `make(chan)` and `go`. It runs the test again from the start for each order, and you can't do that with a real database write or network call. And the number of orders grows so fast that a whole program would never finish, while a small piece takes milliseconds.
 
-## What's in it
+## It isn't only for goroutines
 
-| | |
-| --- | --- |
-| Primitives | `tla.Mutex`, `tla.RWMutex`, `tla.WaitGroup`, `tla.Once`, `tla.Cond`, channels, `select`, shared variables. They behave like the ones in `sync`. |
-| Traces | The search is breadth-first, so you get the shortest failing schedule, with the file and line of each step. |
-| Replay | Each failure prints a token that reruns that exact schedule. You can pin it as a regression test or step through it in a debugger. |
-| TLC | One option exports the model to TLA+ and runs TLC on it as a second engine. CI checks that the two agree on 36 models. |
-| Errors | Things the checker can't handle correctly (a plain `go` statement, a variable shared behind its back, a search that ran out of budget) are reported as errors. They never count as a pass. |
-| Dependencies | None. Java is only needed if you use TLC. |
+The same thing works for ordinary code with tricky state. Let gotlaplus pick which method to call next and with what argument, and it tries every sequence of calls up to a length you choose.
 
-## What it checks
+```go
+ring := New(2)
+var want []int // what a correct queue would hold
+for i := 0; i < 6; i++ {
+	if tla.Choose("push", "pop") == "push" {
+		v := tla.Choose(1, 2)
+		if ring.Push(v) {
+			want = append(want, v)
+		}
+	} else if _, ok := ring.Pop(); ok {
+		want = want[1:]
+	}
+	tla.Assert(ring.Len() == len(want),
+		"Len is %d with %d queued", ring.Len(), len(want))
+}
+```
 
-- **Invariants** you register with `tla.Invariant`, in every reachable state.
-- **Assertions** you place with `tla.Assert`, whenever a schedule reaches them.
-- **Deadlock**: some goroutine is not finished and nothing can run.
-- **Panics**: send on a closed channel, unlocking an unlocked mutex, a negative `WaitGroup`, or any panic in your own model code.
+```
+tla: assertion failed: Len is -1 with 2 queued
+shortest schedule: 7 steps (132 states explored in 1.4ms)
 
-Liveness ("this eventually happens") is not checked yet. [What a pass means](limits/) lists the other limits.
+  1  main  choose push
+  2  main  choose 1
+  3  main  choose push
+  4  main  choose 1
+  5  main  choose pop
+  6  main  choose push
+  7  main  choose 1
+```
+
+Push, push, pop, push, and `Len` is wrong. That is a shortened version of [`examples/ringbuffer`](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/ringbuffer): a queue whose `Len` goes wrong once it has wrapped around.
 
 ## Tried on real bugs
 
-Kubernetes, Docker, etcd, CockroachDB, gRPC and five other Go projects have between them fixed a long list of deadlocks, goroutine leaks and data races. [176 of those bugs](bugs/) are in this repository as models: the design before the fix, and the design after. The checker finds the bug in every "before" and passes every "after".
+These are bugs that the projects found and fixed themselves, years ago. gotlaplus did not discover them. Each one was rewritten as a small test, and gotlaplus fails the old version and passes the fixed one.
 
-They are known bugs, taken from two academic studies, and the models are simplified. The [page](bugs/) says exactly what that does and doesn't show.
+<ul class="bugs">
+<li><b>Kubernetes</b>The API server waited for a request with a timeout. When the timeout won, the goroutine doing the work stayed stuck forever, trying to hand over a result nobody was waiting for. <small><a href="https://github.com/kubernetes/kubernetes/pull/5316">#5316</a> · found in 2 steps</small></li>
+<li><b>etcd</b>Handing out a login token held a lock while passing the token to a background goroutine. That goroutine sometimes needed the same lock first, and then both waited on each other. <small><a href="https://github.com/etcd-io/etcd/pull/7492">#7492</a> · found in 12 steps</small></li>
+<li><b>Docker</b>Deleting a storage device took two locks, let go of one, and took it again. A second delete could slip in between and each ended up holding the lock the other needed. <small><a href="https://github.com/moby/moby/pull/4951">#4951</a> · found in 5 steps</small></li>
+</ul>
 
-## Examples
+[See all 176](bugs/), from Kubernetes, Docker, etcd, CockroachDB, gRPC and five other projects.
 
-<div class="grid">
-<a class="card" href="examples/#lost-update"><h3>lostupdate</h3><p>The classic unsynchronised read-modify-write. Fails in 10 steps.</p></a>
-<a class="card" href="examples/#bounded-queue"><h3>boundedqueue</h3><p>A blocking queue that uses <code>Signal</code> where it needs <code>Broadcast</code>. Deadlocks after 34 steps.</p></a>
-<a class="card" href="examples/#dining-philosophers"><h3>philosophers</h3><p>Everyone picks up the left fork. Deadlock in 6 steps; ordering the forks fixes it.</p></a>
-<a class="card" href="examples/#two-phase-commit"><h3>twophase</h3><p>Two-phase commit with a participant that gives up waiting. Atomicity breaks in 16 steps.</p></a>
-</div>
+## What it catches
+
+- Goroutines that end up waiting on each other forever (a deadlock).
+- A goroutine that can never finish after the rest of the program has moved on (a leak).
+- A check you wrote with `tla.Assert` that fails in some order.
+- A rule you said must always be true, with `tla.Invariant`, that is false at some point.
+- Panics: sending on a closed channel, unlocking a mutex that isn't locked, a negative `WaitGroup` counter, or a panic in your own code.
+
+It does not yet check that something eventually happens, and a pass only covers the test you wrote at the size you wrote it. [What a pass means](limits/) spells that out.
+
+## Docs
+
+| Page | What it covers |
+| --- | --- |
+| [Getting started](getting-started/) | Install, write a first test, break it, fix it |
+| [Writing models](writing-models/) | The `tla` versions of mutexes, channels, `select` and the rest |
+| [Properties](properties/) | Saying what must be true, and what counts as a failure |
+| [Reading a trace](traces/) | How to read the steps, and how to rerun them |
+| [Examples](examples/) | Five small problems, broken and fixed |
+| [Real bugs](bugs/) | The full list of 176 |
+| [Coding agents](agents/) | Using it from an agent |
+| [Checking with TLC](tlc/) | Exporting to TLA+ and running the TLC checker as a second opinion |
+| [What a pass means](limits/) | What is and isn't proved, and the limits |
 
 ---
 
@@ -60,9 +97,9 @@ go get github.com/cB-Sigma/gotlaplus
 
 You need Go 1.23 or newer. The checker is a library with no dependencies.
 
-## A first model
+## A first test
 
-A model is a function. Inside it you use the `tla` package's versions of Go's concurrency primitives, so the checker can see every operation and decide what runs next.
+You write an ordinary Go test and hand a function to `tla.Check`. Inside that function you use the `tla` package's versions of mutexes, channels and `go`, so that gotlaplus can see each step and decide which goroutine takes the next one. The docs call this function a **model**: a small stand-in for the piece of your program you want checked.
 
 Here are two goroutines incrementing a counter without a lock:
 
@@ -94,7 +131,7 @@ func TestCounter(t *testing.T) {
 }
 ```
 
-`tla.Check` runs the function many times, once per schedule it needs to look at, and fails the test if any of them breaks a property. Run it:
+`tla.Check` runs the function many times, each time letting the goroutines take their steps in a different order, and fails the test if any order goes wrong. Run it:
 
 ```sh
 go test
@@ -129,6 +166,12 @@ go test
 
 Steps 3 and 4 are the bug: both goroutines read 0 before either writes. Each then stores 1, and one increment is gone.
 
+Three words in that output come up everywhere in these docs:
+
+- A **schedule** is one particular order in which the goroutines took their steps. This one has 10 steps, and it is the shortest that fails.
+- A **state** is a snapshot: the value of every `tla` variable, lock and channel, and where each goroutine has got to. "38 states explored" means the checker saw 38 different snapshots before it found the bad one.
+- A **trace** is the list of steps printed above.
+
 ## Fix it
 
 Put a mutex around the read and the write:
@@ -144,15 +187,15 @@ wg.Go(func() {
 })
 ```
 
-The test passes. The checker visited all 42 states this model can reach, and none of them failed the assertion or deadlocked.
+The test passes. That means every order was tried (42 states in all), and in none of them did the check fail or the goroutines get stuck.
 
 ## Checking and running
 
 There are two ways to run a model.
 
-`tla.Check(t, model)` is for tests that should pass. It fails `t` with the trace if a property breaks, if the search couldn't finish within its bounds, or if the model itself is malformed.
+`tla.Check(t, model)` is for tests that should pass. It fails `t` with the trace if something goes wrong in any order, if there were too many orders to finish (it never reports a pass it didn't earn), or if the model breaks one of the rules.
 
-`tla.Run(model)` returns a `*tla.Result` and leaves the judgement to you. Use it when a violation is what you expect, for example to keep a known-bad variant around as documentation:
+`tla.Run(model)` returns a `*tla.Result` and leaves the judgement to you. Use it when a failure is what you expect, for example to keep a known-bad version around as documentation:
 
 ```go
 func TestNaiveTableDeadlocks(t *testing.T) {
@@ -163,9 +206,11 @@ func TestNaiveTableDeadlocks(t *testing.T) {
 }
 ```
 
-## Keep models small
+## Keep it small
 
-The number of interleavings grows very quickly with the number of goroutines and steps. Most design bugs already show up in tiny configurations: two or three goroutines, a queue of capacity one, a couple of messages. Start there, and make the model bigger only once the small one passes.
+The number of possible orders grows very quickly with the number of goroutines and steps. Most bugs of this kind already show up at tiny sizes: two or three goroutines, a queue that holds one item, a couple of messages. Start there, and make the test bigger only once the small one passes.
+
+This is also why you check one piece and not a whole program. See [why a small test](../#why-a-small-test-and-not-my-whole-program).
 
 Next: [the primitives you can use in a model](../writing-models/).
 
@@ -541,6 +586,14 @@ The broken variant has an impatient participant. After voting yes it checks for 
 
 Once a participant has voted yes it can no longer decide alone. It has to wait for the coordinator, and the fixed variant does.
 
+## Ring buffer (no goroutines)
+
+[`examples/ringbuffer`](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/ringbuffer)
+
+A fixed-size queue checked against a plain slice. There is one goroutine. The model uses `tla.Choose` to pick `Push` or `Pop` and the value to push, six times over, so the checker tries every sequence of six calls. The broken `Len` subtracts the read position from the write position, which goes negative once the write position has wrapped: push, push, pop, push. Found in 7 steps.
+
+Use this shape for any type with state and a handful of methods. The search covers every sequence up to the length you pick, and no further.
+
 ## Sizes and times
 
 Measured once each on one machine (Intel Xeon 2.1 GHz, Go 1.24). These are here to give a feel for scale, not as a benchmark.
@@ -557,14 +610,14 @@ Measured once each on one machine (Intel Xeon 2.1 GHz, Go 1.24). These are here 
 
 # Real bugs
 
-The four [examples](../examples/) are textbook problems. This page is the other kind of evidence: bugs that real projects shipped, noticed and fixed.
+The [examples](../examples/) are textbook problems. This page is the other kind of evidence: bugs that real projects shipped, noticed and fixed.
 
 ## What was done
 
 For each bug there is a package under [`examples/realbugs`](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs) with one function, `Model(fixed bool)`. With `fixed` false it is the design as it was before the upstream fix; with `fixed` true the upstream fix is applied. Each package has two tests:
 
 - the checker must find a violation in the buggy model, and
-- the fixed model must pass an exhaustive check.
+- the fixed model must pass, with every order tried.
 
 All 176 pairs hold, and CI runs them on every commit.
 
@@ -1209,11 +1262,17 @@ Operations only make sense while a check is running. Constructors such as `tla.N
 
 # What a pass means
 
-## The claim
+## In plain words
 
-When `tla.Check` passes, this has been established:
+When `tla.Check` passes, gotlaplus tried every order in which the goroutines in your test could take their steps, and every choice you gave it with `tla.Choose`. In none of them did a check fail, the code panic, or the goroutines get stuck. It did not sample or guess: it went through all of them.
+
+That is a statement about the test you wrote. It is not a statement about your whole program.
+
+## The precise claim
 
 > For the model you wrote, in every state reachable under any interleaving of its goroutines and any outcome of its `tla.Choose` calls, no invariant is false, no assertion fails, nothing panics, and (unless you turned it off) there is no deadlock.
+
+The words: a *model* is the function you passed to `tla.Check`. An *interleaving* is one order in which the goroutines take turns. A *state* is a snapshot of every `tla` variable, lock and channel plus where each goroutine has got to. An *invariant* is a rule you registered with `tla.Invariant` that must be true in every state. A *deadlock* is a state where some goroutine hasn't finished and none can move.
 
 Every reachable state was visited; nothing was sampled. But the statement is about the model and nothing else.
 
@@ -1223,13 +1282,13 @@ Every reachable state was visited; nothing was sampled. But the statement is abo
 
 **It only holds for the size you checked.** A pass with 2 participants is not a proof for 5. Most concurrency bugs do show up at small sizes, but that is experience, not a guarantee.
 
-**It covers safety, not liveness.** "Nothing bad happens" is checked. "Something good eventually happens" is not, except in the form of deadlock.
+**It checks that nothing bad happens, not that something good eventually does.** (The usual names are *safety* and *liveness*.) A request that is never answered because everything is stuck is caught as a deadlock. A request that is never answered while other work keeps going is not caught.
 
-**It assumes sequentially consistent memory.** Each `tla` operation is atomic and immediately visible to every goroutine. That matches properly synchronised Go. It doesn't model what the Go memory model permits for racy code, so use the race detector for that.
+**It assumes each step happens all at once.** Every `tla` operation completes in one go and every goroutine sees its result straight away. That matches properly synchronised Go. It doesn't model what the Go memory model permits for racy code, so use the race detector for that.
 
 ## Practical limits
 
-**State spaces grow fast.** The search re-runs the model from the start for each transition it explores, and it doesn't yet have partial-order reduction (the technique that skips interleavings which only differ in the order of independent steps). Models with three or four goroutines doing a handful of steps each finish in well under a second. Much beyond that, expect seconds to minutes. See [the measured examples](../examples/#sizes-and-times).
+**The number of orders grows fast.** The search re-runs the model from the start for each transition it explores, and it doesn't yet have partial-order reduction (the technique that skips interleavings which only differ in the order of independent steps). Models with three or four goroutines doing a handful of steps each finish in well under a second. Much beyond that, expect seconds to minutes. See [the measured examples](../examples/#sizes-and-times).
 
 **One check at a time per process.** Checks in tests marked `t.Parallel` work, but run one after another.
 

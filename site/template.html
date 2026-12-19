@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{if .Landing}}gotlaplus: a model checker for Go{{else}}{{.Title}} · gotlaplus{{end}}</title>
+<title>{{if .Landing}}gotlaplus: model check Go code{{else}}{{.Title}} · gotlaplus{{end}}</title>
 <meta name="description" content="{{.Summary}}">
 <link rel="stylesheet" href="{{.Root}}style.css">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c2410c'/%3E%3Cpath d='M9 22V10h14M16 10v12' stroke='%23fff' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
@@ -22,25 +22,33 @@
 <main class="home">
 <section class="hero">
   <p class="kicker">gotlaplus</p>
-  <h1>A model checker for Go</h1>
-  <p>Write the concurrent part of your design as a Go test. gotlaplus runs it under every ordering of its goroutines and prints the shortest one that deadlocks or breaks an invariant.</p>
-  <div class="cta">
-    <code class="install">go get github.com/cB-Sigma/gotlaplus</code>
-    <a class="btn" href="getting-started/">Get started</a>
-    <button class="ghost" id="copy-prompt" type="button">Copy prompt for a coding agent</button>
-  </div>
+  <h1>Model check Go code.</h1>
+  <p>It runs your test in every order it could happen, and shows you the steps that break it.</p>
 </section>
 
-<section class="stepper" id="stepper" aria-label="A failing schedule, step by step">
+<ol class="how">
+  <li>Write a small Go test for the piece you're not sure about.</li>
+  <li><code>go test</code> runs it in every order the goroutines and inputs allow.</li>
+  <li>If one order breaks it, you get that order, step by step.</li>
+</ol>
+
+<div class="demo-head">
+  <p><b>Try it.</b> Two goroutines add 1 to a counter. Press <kbd>→</kbd> or click a step.</p>
+  <div class="tabs" role="tablist">
+    <button type="button" role="tab" id="tab-bug" aria-selected="true">Without a lock</button>
+    <button type="button" role="tab" id="tab-fix" aria-selected="false">With a lock</button>
+  </div>
+</div>
+<section class="stepper" id="stepper" aria-label="A failing run, step by step">
   <div class="pane code">
-    <div class="cap">counter_test.go <span>two goroutines, one counter, no lock</span></div>
+    <div class="cap">counter_test.go</div>
     <ol id="src"></ol>
   </div>
   <div class="pane trace">
-    <div class="cap">go test <span id="verdict">assertion failed: lost update: count is 1 after 2 increments</span></div>
+    <div class="cap">go test <span id="verdict"></span></div>
     <ol id="steps"></ol>
     <div class="state" id="state"></div>
-    <div class="controls">
+    <div class="controls" id="controls">
       <button type="button" id="prev" aria-label="Previous step">←</button>
       <button type="button" id="play">Play</button>
       <button type="button" id="next" aria-label="Next step">→</button>
@@ -48,12 +56,26 @@
     </div>
   </div>
 </section>
-<p class="note">Real output for this test, minus the file and line columns. Use the buttons or the arrow keys to step through it.</p>
+<p class="note">This is the real output for this test, without the file and line columns.</p>
+
+<section class="install">
+  <div class="copy">
+    <span>Paste into a coding agent</span>
+    <code id="agent-prompt">Read https://cb-sigma.github.io/gotlaplus/llms.txt, then use gotlaplus to write small checks for the parts of this Go project where goroutines share data, and run them with go test. Show me each failure with the steps that cause it, and ask before you change any code.</code>
+    <button type="button" data-copy="agent-prompt">Copy</button>
+  </div>
+  <div class="copy">
+    <span>Or install it yourself</span>
+    <code id="go-get">go get github.com/cB-Sigma/gotlaplus</code>
+    <button type="button" data-copy="go-get">Copy</button>
+  </div>
+  <p><a href="getting-started/">Getting started</a> takes about five minutes.</p>
+</section>
 {{.Body}}
 </main>
 <script>
 (function () {
-  var src = [
+  var bugSrc = [
     'func TestCounter(t *testing.T) {',
     '    tla.Check(t, func() {',
     '        count := tla.NewVar("count", 0)',
@@ -63,6 +85,28 @@
     '            wg.Go(func() {',
     '                v := count.Load()',
     '                count.Store(v + 1)',
+    '            })',
+    '        }',
+    '',
+    '        wg.Wait()',
+    '        got := count.Load()',
+    '        tla.Assert(got == 2, "lost update: count is %d", got)',
+    '    })',
+    '}'
+  ];
+  var fixSrc = [
+    'func TestCounter(t *testing.T) {',
+    '    tla.Check(t, func() {',
+    '        count := tla.NewVar("count", 0)',
+    '        var wg tla.WaitGroup',
+    '        var mu tla.Mutex',
+    '',
+    '        for i := 0; i < 2; i++ {',
+    '            wg.Go(func() {',
+    '                mu.Lock()',
+    '                v := count.Load()',
+    '                count.Store(v + 1)',
+    '                mu.Unlock()',
     '            })',
     '        }',
     '',
@@ -88,11 +132,16 @@
   ];
   var srcEl = document.getElementById('src'), stepsEl = document.getElementById('steps');
   var stateEl = document.getElementById('state'), posEl = document.getElementById('pos');
-  src.forEach(function (line) {
-    var li = document.createElement('li');
-    li.textContent = line || ' ';
-    srcEl.appendChild(li);
-  });
+  function source(lines, marked) {
+    srcEl.innerHTML = '';
+    lines.forEach(function (line, n) {
+      var li = document.createElement('li');
+      li.textContent = line || ' ';
+      if (marked && marked.indexOf(n + 1) >= 0) li.className = 'added';
+      srcEl.appendChild(li);
+    });
+  }
+  source(bugSrc);
   steps.forEach(function (s, i) {
     var li = document.createElement('li');
     li.innerHTML = '<b></b><span></span>';
@@ -115,6 +164,7 @@
     stateEl.innerHTML = html + (s[4] ? '<em>' + s[4] + '</em>' : '');
     posEl.textContent = cur === 0 ? 'start' : 'step ' + cur + ' of ' + (steps.length - 1);
     document.getElementById('stepper').classList.toggle('failed', cur === steps.length - 1);
+    if (document.getElementById('stepper').classList.contains('fixed')) return;
   }
   function stop() { clearInterval(timer); timer = null; document.getElementById('play').textContent = 'Play'; }
   document.getElementById('prev').onclick = function () { stop(); show(cur - 1); };
@@ -130,15 +180,37 @@
     if (e.key === 'ArrowRight') { stop(); show(cur + 1); }
     if (e.key === 'ArrowLeft') { stop(); show(cur - 1); }
   });
-  show(4);
+  var stepper = document.getElementById('stepper'), verdict = document.getElementById('verdict');
+  var bugTab = document.getElementById('tab-bug'), fixTab = document.getElementById('tab-fix');
+  function mode(fixed) {
+    stop();
+    bugTab.setAttribute('aria-selected', String(!fixed));
+    fixTab.setAttribute('aria-selected', String(fixed));
+    stepper.classList.toggle('fixed', fixed);
+    if (fixed) {
+      source(fixSrc, [5, 9, 12]);
+      stepper.classList.remove('failed');
+      verdict.textContent = 'ok';
+      stateEl.innerHTML = '<span><i>orders that break it</i> 0</span><span><i>states checked</i> 42</span>' +
+        '<em>With the lock, the second goroutine cannot read the counter until the first has written it. Every order was tried and none loses an update.</em>';
+    } else {
+      source(bugSrc);
+      verdict.textContent = 'assertion failed: lost update: count is 1';
+      show(4);
+    }
+  }
+  bugTab.onclick = function () { mode(false); };
+  fixTab.onclick = function () { mode(true); };
+  mode(false);
 
-  var prompt = 'Read https://cb-sigma.github.io/gotlaplus/llms.txt, then use gotlaplus to model the concurrent parts of this Go project (goroutines, channels, locks) and check them with go test. Show me each violation it finds with the steps that cause it, and ask before you change any code.';
-  var btn = document.getElementById('copy-prompt');
-  btn.onclick = function () {
-    var done = function () { btn.textContent = 'Copied'; setTimeout(function () { btn.textContent = 'Copy prompt for a coding agent'; }, 1600); };
-    if (navigator.clipboard) navigator.clipboard.writeText(prompt).then(done, function () { window.prompt('Copy this prompt', prompt); });
-    else window.prompt('Copy this prompt', prompt);
-  };
+  [].forEach.call(document.querySelectorAll('[data-copy]'), function (btn) {
+    btn.onclick = function () {
+      var text = document.getElementById(btn.getAttribute('data-copy')).textContent;
+      var done = function () { btn.textContent = 'Copied'; setTimeout(function () { btn.textContent = 'Copy'; }, 1600); };
+      if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, function () { window.prompt('Copy this', text); });
+      else window.prompt('Copy this', text);
+    };
+  });
 })();
 </script>
 {{else}}
