@@ -352,7 +352,7 @@ func (l *lowerer) findEscapes(file *ast.File) {
 	}
 	syncRecv := func(call *ast.CallExpr) ast.Expr {
 		if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-			if s := l.info.Selections[sel]; s != nil && s.Kind() == types.MethodVal && isSyncType(s.Recv()) {
+			if s := l.info.Selections[sel]; s != nil && s.Kind() == types.MethodVal && isSyncType(methodOwner(s)) {
 				if _, isPtr := l.info.Types[sel.X].Type.Underlying().(*types.Pointer); !isPtr {
 					return sel.X
 				}
@@ -393,7 +393,7 @@ func (l *lowerer) findEscapes(file *ast.File) {
 				return true
 			}
 			s := l.info.Selections[sel]
-			if s == nil || s.Kind() != types.MethodVal || isSyncType(s.Recv()) {
+			if s == nil || s.Kind() != types.MethodVal || isSyncType(methodOwner(s)) {
 				return true
 			}
 			sig := s.Obj().Type().(*types.Signature)
@@ -431,6 +431,42 @@ func (l *lowerer) rootVar(e ast.Expr) *types.Var {
 	return nil
 }
 
+// methodOwner is the type a selected method is declared on, which differs
+// from the selector's operand when the method is promoted.
+func methodOwner(s *types.Selection) types.Type {
+	if fn, ok := s.Obj().(*types.Func); ok {
+		if recv := fn.Type().(*types.Signature).Recv(); recv != nil {
+			return recv.Type()
+		}
+	}
+	return s.Recv()
+}
+
+// syncLoc is the location of the sync object a method call acts on.
+func (b *fb) syncLoc(sel *ast.SelectorExpr) *Loc {
+	index := b.l.info.Selections[sel].Index()
+	if len(index) == 1 {
+		return b.base(sel.X)
+	}
+	l := b.fieldLoc(sel.X, index[:len(index)-1])
+	if _, isPtr := methodOwner(b.l.info.Selections[sel]).(*types.Pointer); isPtr {
+		// An embedded *sync.X would need one more step; embedded values are
+		// the usual case.
+		cur := b.typeOf(sel.X)
+		for _, i := range index[:len(index)-1] {
+			st := cur.Underlying()
+			if p, ok := st.(*types.Pointer); ok {
+				st = p.Elem().Underlying()
+			}
+			cur = st.(*types.Struct).Field(i).Type()
+		}
+		if _, fieldPtr := cur.Underlying().(*types.Pointer); fieldPtr {
+			return b.deref(b.load(l, Ptr{}))
+		}
+	}
+	return l
+}
+
 func isSyncType(t types.Type) bool {
 	if p, ok := t.(*types.Pointer); ok {
 		t = p.Elem()
@@ -447,6 +483,25 @@ func syncName(t types.Type) string {
 		return n.Obj().Name()
 	}
 	return ""
+}
+
+// plainKey reports whether a type can be a map key in the translation:
+// integers, strings, booleans, and structs and arrays built from them.
+func plainKey(t types.Type) bool {
+	switch u := t.Underlying().(type) {
+	case *types.Basic:
+		return u.Info()&(types.IsInteger|types.IsString|types.IsBoolean) != 0
+	case *types.Array:
+		return plainKey(u.Elem())
+	case *types.Struct:
+		for i := 0; i < u.NumFields(); i++ {
+			if !plainKey(u.Field(i).Type()) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // zero is the zero value of a type, and fails for types the translator does
@@ -495,9 +550,6 @@ func (l *lowerer) zero(at ast.Node, t types.Type) Value {
 	case *types.Struct:
 		r := Rec{}
 		for i := 0; i < u.NumFields(); i++ {
-			if u.Field(i).Embedded() {
-				l.fail(at, "the struct type %s: embedded fields are not supported", t)
-			}
 			r.Keys = append(r.Keys, u.Field(i).Name())
 			r.Vals = append(r.Vals, l.zero(at, u.Field(i).Type()))
 		}
@@ -519,8 +571,8 @@ func (l *lowerer) zero(at ast.Node, t types.Type) Value {
 	case *types.Signature:
 		return nilFunc()
 	case *types.Map:
-		if basic, ok := u.Key().Underlying().(*types.Basic); !ok || basic.Info()&(types.IsInteger|types.IsString|types.IsBoolean) == 0 {
-			l.fail(at, "a map with keys of type %s (keys must be integers, strings or booleans)", types.TypeString(u.Key(), types.RelativeTo(l.pkg)))
+		if !plainKey(u.Key()) {
+			l.fail(at, "a map with keys of type %s (keys must be integers, strings, booleans, or structs and arrays of those)", types.TypeString(u.Key(), types.RelativeTo(l.pkg)))
 		}
 		l.zero(at, u.Elem())
 		return Ptr{} // a map variable refers to a heap object; nil until made
@@ -888,11 +940,7 @@ func (b *fb) loc(e ast.Expr) *Loc {
 		if sel == nil || sel.Kind() != types.FieldVal {
 			b.l.fail(e, "the selector %s", e.Sel.Name)
 		}
-		if len(sel.Index()) != 1 {
-			b.l.fail(e, "a field promoted from an embedded struct")
-		}
-		base := b.base(e.X)
-		return &Loc{Kind: base.Kind, Name: base.Name, Ptr: base.Ptr, Map: base.Map, Path: append(append([]PathElem(nil), base.Path...), PathElem{Field: e.Sel.Name})}
+		return b.fieldLoc(e.X, sel.Index())
 	case *ast.IndexExpr:
 		switch u := b.l.info.Types[e.X].Type.Underlying().(type) {
 		case *types.Array, *types.Slice:
@@ -910,6 +958,27 @@ func (b *fb) loc(e ast.Expr) *Loc {
 	}
 	b.l.fail(e, "this expression as a place to read or write")
 	return nil
+}
+
+// fieldLoc is the location of the field reached from x by a path of field
+// indexes, which is longer than one when the field is promoted from an
+// embedded struct. Embedded pointers are followed.
+func (b *fb) fieldLoc(x ast.Expr, index []int) *Loc {
+	l := b.base(x)
+	cur := b.typeOf(x)
+	for k, i := range index {
+		st := cur.Underlying()
+		if p, ok := st.(*types.Pointer); ok {
+			st = p.Elem().Underlying()
+		}
+		field := st.(*types.Struct).Field(i)
+		l = &Loc{Kind: l.Kind, Name: l.Name, Ptr: l.Ptr, Map: l.Map, Path: append(append([]PathElem(nil), l.Path...), PathElem{Field: field.Name()})}
+		cur = field.Type()
+		if _, isPtr := cur.Underlying().(*types.Pointer); isPtr && k < len(index)-1 {
+			l = b.deref(b.load(l, Ptr{}))
+		}
+	}
+	return l
 }
 
 // base is the location a selector or index applies to: through the pointer
@@ -1050,6 +1119,9 @@ func (b *fb) expr(e ast.Expr) Expr {
 		sel := b.l.info.Selections[e]
 		switch {
 		case sel != nil && sel.Kind() == types.FieldVal:
+			if _, isPtr := b.typeOf(e.X).Underlying().(*types.Pointer); !isPtr && !b.addressable(e.X) && len(sel.Index()) == 1 {
+				return Field{b.expr(e.X), e.Sel.Name} // a field of a temporary, such as f().x
+			}
 			return b.load(b.loc(e), b.zeroOf(e))
 		case sel != nil && sel.Kind() == types.MethodVal:
 			return b.methodValue(e)
@@ -1250,6 +1322,7 @@ func (b *fb) composite(e *ast.CompositeLit) Expr {
 		}
 		return MkRec{Keys: zero.Keys, Vals: vals}
 	case *types.Map:
+		b.l.zero(e, t) // refuses key types that cannot be translated
 		var keys, vals []Expr
 		for _, el := range e.Elts {
 			kv := el.(*ast.KeyValueExpr)
@@ -1329,14 +1402,27 @@ func (b *fb) call(e *ast.CallExpr, want int) []Expr {
 	}
 	if sel, ok := e.Fun.(*ast.SelectorExpr); ok {
 		if s := info.Selections[sel]; s != nil && s.Kind() == types.MethodVal {
-			if isSyncType(s.Recv()) {
-				b.syncCall(b.base(sel.X), syncName(s.Recv()), sel.Sel.Name, e)
+			if owner := methodOwner(s); isSyncType(owner) {
+				b.syncCall(b.syncLoc(sel), syncName(owner), sel.Sel.Name, e)
 				return make([]Expr, want)
 			}
 			if types.IsInterface(s.Recv()) {
 				return b.ifaceCall(sel, e, want)
 			}
 			fn := s.Obj().(*types.Func)
+			if recv := fn.Type().(*types.Signature).Recv(); recv != nil && types.IsInterface(recv.Type()) {
+				// Promoted from an embedded interface field.
+				index := s.Index()
+				x := b.temp(nilIface())
+				b.emit(&Instr{Op: OpAssign, Dst: x, X: b.load(b.fieldLoc(sel.X, index[:len(index)-1]), nilIface())})
+				args := b.callArgs(e, fn.Type().(*types.Signature))
+				rets, out := b.resultTemps(e)
+				b.invoke(Local{x}, recv.Type(), sel.Sel.Name, args, rets, e)
+				for len(out) < want {
+					out = append(out, nil)
+				}
+				return out
+			}
 			return b.userCall(e, fn, b.receiver(sel, fn), want)
 		}
 	}
@@ -1356,9 +1442,38 @@ func (b *fb) call(e *ast.CallExpr, want int) []Expr {
 	return b.dynCall(e, want)
 }
 
-// receiver evaluates a method's receiver argument.
+// receiver evaluates a method's receiver argument. When the method is
+// promoted from an embedded struct, the receiver is that embedded field.
 func (b *fb) receiver(sel *ast.SelectorExpr, fn *types.Func) Expr {
 	_, ptrRecv := fn.Type().(*types.Signature).Recv().Type().(*types.Pointer)
+	if index := b.l.info.Selections[sel].Index(); len(index) > 1 {
+		l := b.fieldLoc(sel.X, index[:len(index)-1])
+		// The type of the embedded field the method belongs to.
+		cur := b.typeOf(sel.X)
+		for _, i := range index[:len(index)-1] {
+			st := cur.Underlying()
+			if p, ok := st.(*types.Pointer); ok {
+				st = p.Elem().Underlying()
+			}
+			cur = st.(*types.Struct).Field(i).Type()
+		}
+		p, fieldIsPtr := cur.Underlying().(*types.Pointer)
+		switch {
+		case fieldIsPtr && ptrRecv:
+			return b.load(l, Ptr{})
+		case fieldIsPtr:
+			return b.load(b.deref(b.load(l, Ptr{})), b.l.zero(sel, p.Elem()))
+		case ptrRecv:
+			if l.Kind != LPtr {
+				b.l.fail(sel, "taking the address of this expression")
+			}
+			if len(l.Path) == 0 {
+				return l.Ptr
+			}
+			return PtrAdd{X: l.Ptr, Path: l.Path}
+		}
+		return b.load(l, b.l.zero(sel, cur))
+	}
 	_, isPtr := b.l.info.Types[sel.X].Type.Underlying().(*types.Pointer)
 	switch {
 	case ptrRecv && isPtr, !ptrRecv && !isPtr:
@@ -1639,10 +1754,10 @@ func (b *fb) spawn(op Op, call *ast.CallExpr) {
 	}
 	if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
 		if s := info.Selections[sel]; s != nil && s.Kind() == types.MethodVal {
-			if isSyncType(s.Recv()) {
+			if owner := methodOwner(s); isSyncType(owner) {
 				b.thunk(op, call, func(c *fb, p Expr) {
-					c.syncCall(&Loc{Kind: LPtr, Ptr: p}, syncName(s.Recv()), sel.Sel.Name, call)
-				}, b.syncAddr(sel.X))
+					c.syncCall(&Loc{Kind: LPtr, Ptr: p}, syncName(owner), sel.Sel.Name, call)
+				}, b.syncAddr(sel))
 				return
 			}
 			if types.IsInterface(s.Recv()) {
@@ -1685,15 +1800,22 @@ func (b *fb) spawn(op Op, call *ast.CallExpr) {
 
 // syncAddr is a pointer to a sync object. A package-level one that has no
 // heap cell is addressed by a pointer to the global itself.
-func (b *fb) syncAddr(x ast.Expr) Expr {
-	if _, isPtr := b.l.info.Types[x].Type.Underlying().(*types.Pointer); isPtr {
+func (b *fb) syncAddr(sel *ast.SelectorExpr) Expr {
+	x := sel.X
+	if _, isPtr := b.l.info.Types[x].Type.Underlying().(*types.Pointer); isPtr && len(b.l.info.Selections[sel].Index()) == 1 {
 		return b.expr(x)
 	}
-	l := b.loc(x)
+	l := b.syncLoc(sel)
 	if l.Kind == LGlobal {
 		return Const{globalRef{l}}
 	}
-	return b.addr(x)
+	if l.Kind != LPtr {
+		b.l.fail(sel, "taking the address of this expression")
+	}
+	if len(l.Path) == 0 {
+		return l.Ptr
+	}
+	return PtrAdd{X: l.Ptr, Path: l.Path}
 }
 
 // globalRef stands for a package-level location inside a thunk.
@@ -1717,7 +1839,7 @@ func (b *fb) thunk(op Op, call *ast.CallExpr, body func(c *fb, p Expr), arg Expr
 			// Operate on the global directly.
 			sel := call.Fun.(*ast.SelectorExpr)
 			s := b.l.info.Selections[sel]
-			c.syncCall(ref.loc, syncName(s.Recv()), sel.Sel.Name, call)
+			c.syncCall(ref.loc, syncName(methodOwner(s)), sel.Sel.Name, call)
 			c.finish(nil)
 			b.emit(&Instr{Op: op, Fn: name})
 			return

@@ -74,7 +74,7 @@ func (b *fb) funcValue(fn *types.Func, at ast.Node) Expr {
 // methodValue is x.Method used as a value: the method bound to x.
 func (b *fb) methodValue(sel *ast.SelectorExpr) Expr {
 	s := b.l.info.Selections[sel]
-	if types.IsInterface(s.Recv()) || isSyncType(s.Recv()) {
+	if types.IsInterface(s.Recv()) || isSyncType(methodOwner(s)) {
 		b.l.fail(sel, "the method value %s on this type", sel.Sel.Name)
 	}
 	fn := s.Obj().(*types.Func)
@@ -174,12 +174,54 @@ func (b *fb) ifaceCall(sel *ast.SelectorExpr, e *ast.CallExpr, want int) []Expr 
 }
 
 // invoke calls method name on the interface value x, whose static type is
-// iface, with a branch per dynamic type x can hold.
+// iface. The choice of implementation is made by a dispatch function, one
+// per interface method, with a branch per dynamic type.
 func (b *fb) invoke(x Expr, iface types.Type, method string, args []Expr, rets []string, at ast.Node) {
+	name := b.l.dispatcher(iface, method, at)
 	b.checks = append(b.checks, Guard{Cond: Bin{"!=", Field{x, "type"}, Const{""}}, Msg: "invalid memory address or nil pointer dereference"})
-	var ends []int
-	for _, dyn := range b.l.implementers(iface) {
-		br := b.emit(&Instr{Op: OpIf, X: Bin{"==", Field{x, "type"}, Const{b.l.tag(dyn)}}})
+	b.emit(&Instr{Op: OpCall, Fn: name, Args: append([]Expr{x}, args...)})
+	if len(rets) > 0 {
+		b.emit(&Instr{Op: OpResults, Rets: rets})
+	}
+}
+
+// dispatcher returns the function that calls method on whatever an iface
+// value holds, creating it on first use.
+func (l *lowerer) dispatcher(iface types.Type, method string, at ast.Node) string {
+	name := "iface$" + l.tag(iface) + "$" + method
+	if _, done := l.prog.Funcs[name]; done {
+		return name
+	}
+	it := iface.Underlying().(*types.Interface)
+	var sig *types.Signature
+	for i := 0; i < it.NumMethods(); i++ {
+		if m := it.Method(i); m.Name() == method {
+			sig = m.Type().(*types.Signature)
+		}
+	}
+	if sig == nil {
+		l.fail(at, "the method %s", method)
+	}
+	l.prog.Funcs[name] = nil
+	d := l.newFunc(name, nil)
+	d.pos(at)
+	x := d.declare("x", nilIface())
+	d.fn.Params = []string{x}
+	var args []Expr
+	for i := 0; i < sig.Params().Len(); i++ {
+		p := d.declare("a", l.zero(at, sig.Params().At(i).Type()))
+		d.fn.Params = append(d.fn.Params, p)
+		args = append(args, Local{p})
+	}
+	var rets []string
+	var results []Expr
+	for i := 0; i < sig.Results().Len(); i++ {
+		r := d.temp(l.zero(at, sig.Results().At(i).Type()))
+		rets, results = append(rets, r), append(results, Local{r})
+	}
+	d.fn.Results = len(rets)
+	for _, dyn := range l.implementers(iface) {
+		br := d.emit(&Instr{Op: OpIf, X: Bin{"==", Field{Local{x}, "type"}, Const{l.tag(dyn)}}})
 		named := dyn
 		if p, ok := dyn.(*types.Pointer); ok {
 			named = p.Elem()
@@ -187,23 +229,34 @@ func (b *fb) invoke(x Expr, iface types.Type, method string, args []Expr, rets [
 		obj, index, _ := types.LookupFieldOrMethod(dyn, false, named.(*types.Named).Obj().Pkg(), method)
 		fn, ok := obj.(*types.Func)
 		if !ok {
-			b.l.fail(at, "the method %s on %s", method, dyn)
+			l.fail(at, "the method %s on %s", method, dyn)
 		}
-		recv := b.dynRecv(Field{x, "val"}, dyn, index, fn, at)
-		name := b.l.funcName(fn)
-		if _, have := b.l.decls[name]; !have {
-			b.l.fail(at, "the call to %s", name)
+		recv := d.dynRecv(Field{Local{x}, "val"}, dyn, index, fn, at)
+		callee := l.funcName(fn)
+		if owner := fn.Type().(*types.Signature).Recv().Type(); types.IsInterface(owner) {
+			// The method comes from an interface embedded in the struct:
+			// dispatch again on that field's value.
+			inner := d.temp(nilIface())
+			d.emit(&Instr{Op: OpAssign, Dst: inner, X: recv})
+			recv = Local{inner}
+			d.checks = append(d.checks, Guard{Cond: Bin{"!=", Field{recv, "type"}, Const{""}}, Msg: "invalid memory address or nil pointer dereference"})
+			callee = l.dispatcher(owner, method, at)
+		} else {
+			if _, have := l.decls[callee]; !have {
+				l.fail(at, "the call to %s", callee)
+			}
+			l.need(callee)
 		}
-		b.l.need(name)
-		b.emit(&Instr{Op: OpCall, Fn: name, Args: append([]Expr{recv}, args...)})
+		d.emit(&Instr{Op: OpCall, Fn: callee, Args: append([]Expr{recv}, args...)})
 		if len(rets) > 0 {
-			b.emit(&Instr{Op: OpResults, Rets: rets})
+			d.emit(&Instr{Op: OpResults, Rets: rets})
 		}
-		ends = append(ends, b.emit(&Instr{Op: OpJump}))
-		b.fn.Instrs[br].Else = b.here()
+		d.emit(&Instr{Op: OpRet, Args: results})
+		d.fn.Instrs[br].Else = d.here()
 	}
-	b.emit(&Instr{Op: OpPanic, X: Const{"method call on an interface holding a type gotlaplus did not expect"}})
-	b.patch(ends, b.here())
+	d.emit(&Instr{Op: OpPanic, X: Const{"method call on an interface holding a type gotlaplus did not expect"}})
+	d.finish(nil)
+	return name
 }
 
 // errorText is err.Error() as a string, or "<nil>".
