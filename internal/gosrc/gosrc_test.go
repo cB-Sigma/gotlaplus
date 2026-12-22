@@ -90,11 +90,11 @@ func TestExamples(t *testing.T) {
 func TestUnsupportedGoIsRejectedWithItsPosition(t *testing.T) {
 	dir := t.TempDir()
 	cases := map[string]string{
-		"a map":     "package main\n\nfunc main() {\n\tm := map[*int]int{}\n\tm[nil] = 1\n}\n",
-		"generics":  "package main\n\nfunc id[T any](x T) T { return x }\n\nfunc main() { _ = id(1) }\n",
-		"a float":   "package main\n\nvar x float64\n\nfunc main() { x = 1 }\n",
-		"an import": "package main\n\nimport \"os\"\n\nfunc main() { os.Exit(1) }\n",
-		"a goto":    "package main\n\nfunc main() {\n\tgoto end\nend:\n}\n",
+		"a map":      "package main\n\nfunc main() {\n\tm := map[*int]int{}\n\tm[nil] = 1\n}\n",
+		"reflection": "package main\n\nimport \"reflect\"\n\nfunc main() { _ = reflect.TypeOf(1) }\n",
+		"a float":    "package main\n\nvar x float64\n\nfunc main() { x = 1 }\n",
+		"an import":  "package main\n\nimport \"os\"\n\nfunc main() { os.Exit(1) }\n",
+		"a goto":     "package main\n\nfunc main() {\n\tgoto end\nend:\n}\n",
 	}
 	for name, src := range cases {
 		file := filepath.Join(dir, "x.go")

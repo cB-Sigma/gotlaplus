@@ -44,6 +44,7 @@ type lowerer struct {
 	named   []*types.Named
 	// hasRecover says some function calls recover, so panics unwind.
 	hasRecover bool
+	instances  map[string]*instance
 }
 
 // Translate reads the Go files and lowers the package to a Program.
@@ -63,7 +64,7 @@ func Translate(files []string, opts Options) (prog *Program, err error) {
 		return nil, err
 	}
 	l := &lowerer{fset: ld.fset, info: ld.info, pkg: main.pkg, units: ld.units, opts: opts, lines: ld.lines, escaped: map[types.Object]bool{},
-		heapID: map[types.Object]string{}, decls: map[string]*ast.FuncDecl{}, lits: map[string]int{}}
+		heapID: map[types.Object]string{}, decls: map[string]*ast.FuncDecl{}, lits: map[string]int{}, instances: map[string]*instance{}}
 	defer func() {
 		if r := recover(); r != nil {
 			if u, ok := r.(*Unsupported); ok {
@@ -288,6 +289,7 @@ func (l *lowerer) invariant(fd *ast.FuncDecl) {
 }
 
 func (l *lowerer) funcName(f *types.Func) string {
+	f = f.Origin()
 	sig := f.Type().(*types.Signature)
 	if recv := sig.Recv(); recv != nil {
 		t := recv.Type()
@@ -312,6 +314,10 @@ func (l *lowerer) need(name string) {
 func (l *lowerer) lowerDecl(name string) {
 	fd := l.decls[name]
 	b := l.newFunc(name, nil)
+	if inst := l.instances[name]; inst != nil {
+		fd = l.decls[inst.decl]
+		b.env = inst.env
+	}
 	if fd.Recv != nil {
 		for _, f := range fd.Recv.List {
 			for _, id := range f.Names {
@@ -322,7 +328,7 @@ func (l *lowerer) lowerDecl(name string) {
 			}
 		}
 	}
-	b.sig = l.info.Defs[fd.Name].Type().(*types.Signature)
+	b.sig = substType(l.info.Defs[fd.Name].Type(), b.env).(*types.Signature)
 	b.signature(fd.Type)
 	b.block(fd.Body)
 	b.finish(fd.Body)
@@ -518,10 +524,7 @@ func plainKey(t types.Type) bool {
 // not model.
 func (l *lowerer) zero(at ast.Node, t types.Type) Value {
 	if _, generic := t.(*types.TypeParam); generic {
-		l.fail(at, "generic code (type parameters)")
-	}
-	if n, ok := t.(*types.Named); ok && n.TypeArgs().Len() > 0 {
-		l.fail(at, "the generic type %s", types.TypeString(t, types.RelativeTo(l.pkg)))
+		l.fail(at, "this use of a type parameter")
 	}
 	switch syncName(t) {
 	case "Mutex":
@@ -612,7 +615,8 @@ type fb struct {
 	inv     bool
 	named   []*types.Var // named results
 	sig     *types.Signature
-	wrapArg ast.Expr // the %w operand fmt.Errorf is formatting
+	wrapArg ast.Expr                        // the %w operand fmt.Errorf is formatting
+	env     map[*types.TypeParam]types.Type // type arguments of the generic copy being translated
 }
 
 func (l *lowerer) newFunc(name string, outer *fb) *fb {
@@ -670,7 +674,7 @@ func (b *fb) local(id *ast.Ident) (name string, obj types.Object) {
 	}
 	var zero Value = Ptr{}
 	if !b.l.escaped[obj] {
-		zero = b.l.zero(id, obj.Type())
+		zero = b.zero(id, obj.Type())
 	}
 	name = b.declare(id.Name, zero)
 	b.names[obj] = name
@@ -702,7 +706,7 @@ func (b *fb) param(id *ast.Ident) {
 		return
 	}
 	// The argument arrives by value and moves to a heap cell at once.
-	in := b.declare(id.Name+"_arg", b.l.zero(id, obj.Type()))
+	in := b.declare(id.Name+"_arg", b.zero(id, obj.Type()))
 	b.fn.Params = append(b.fn.Params, in)
 	name, _ := b.local(id)
 	b.pos(id)
@@ -712,7 +716,7 @@ func (b *fb) param(id *ast.Ident) {
 func (b *fb) signature(ft *ast.FuncType) {
 	if b.sig != nil {
 		for i := 0; i < b.sig.Results().Len(); i++ {
-			b.fn.ZeroRets = append(b.fn.ZeroRets, b.l.zero(ft, b.sig.Results().At(i).Type()))
+			b.fn.ZeroRets = append(b.fn.ZeroRets, b.zero(ft, b.sig.Results().At(i).Type()))
 		}
 	}
 	for _, f := range ft.Params.List {
@@ -735,7 +739,7 @@ func (b *fb) signature(ft *ast.FuncType) {
 					b.l.fail(id, "a blank named result")
 				}
 				b.pos(id)
-				b.define(id, Const{b.l.zero(id, b.l.info.Defs[id].Type())})
+				b.define(id, Const{b.zero(id, b.l.info.Defs[id].Type())})
 				b.named = append(b.named, b.l.info.Defs[id].(*types.Var))
 			}
 		}
@@ -756,7 +760,7 @@ func (b *fb) finish(body *ast.BlockStmt) {
 		b.fn.Exit = b.here()
 		var args []Expr
 		for _, v := range b.named {
-			args = append(args, b.load(b.varLoc(v, body), b.l.zero(body, v.Type())))
+			args = append(args, b.load(b.varLoc(v, body), b.zero(body, v.Type())))
 		}
 		b.emit(&Instr{Op: OpExit, Args: args})
 	}
@@ -971,13 +975,13 @@ func (b *fb) loc(e ast.Expr) *Loc {
 		}
 		return b.fieldLoc(e.X, sel.Index())
 	case *ast.IndexExpr:
-		switch u := b.l.info.Types[e.X].Type.Underlying().(type) {
+		switch u := b.typeOf(e.X).Underlying().(type) {
 		case *types.Array, *types.Slice:
 		case *types.Map:
 			m := b.expr(e.X)
-			return &Loc{Kind: LPtr, Ptr: m, Map: true, Path: []PathElem{{Key: b.expr(e.Index), Zero: b.l.zero(e, u.Elem())}}}
+			return &Loc{Kind: LPtr, Ptr: m, Map: true, Path: []PathElem{{Key: b.expr(e.Index), Zero: b.zero(e, u.Elem())}}}
 		default:
-			b.l.fail(e, "indexing a %s", b.l.info.Types[e.X].Type)
+			b.l.fail(e, "indexing a %s", b.typeOf(e.X))
 		}
 		base := b.base(e.X)
 		i := b.expr(e.Index)
@@ -1013,7 +1017,7 @@ func (b *fb) fieldLoc(x ast.Expr, index []int) *Loc {
 // base is the location a selector or index applies to: through the pointer
 // when X is one.
 func (b *fb) base(x ast.Expr) *Loc {
-	if _, isPtr := b.l.info.Types[x].Type.Underlying().(*types.Pointer); isPtr {
+	if _, isPtr := b.typeOf(x).Underlying().(*types.Pointer); isPtr {
 		return b.deref(b.expr(x))
 	}
 	return b.loc(x)
@@ -1124,7 +1128,7 @@ func (b *fb) constValue(e ast.Expr) (Value, bool) {
 	return nil, false
 }
 
-func (b *fb) zeroOf(e ast.Expr) Value { return b.l.zero(e, b.l.info.Types[e].Type) }
+func (b *fb) zeroOf(e ast.Expr) Value { return b.zero(e, b.typeOf(e)) }
 
 func (b *fb) expr(e ast.Expr) Expr {
 	if v, ok := b.constValue(e); ok {
@@ -1166,10 +1170,10 @@ func (b *fb) expr(e ast.Expr) Expr {
 	case *ast.TypeAssertExpr:
 		return b.assertExpr(e)
 	case *ast.IndexExpr:
-		if _, isStr := b.l.info.Types[e.X].Type.Underlying().(*types.Basic); isStr {
+		if _, isStr := b.typeOf(e.X).Underlying().(*types.Basic); isStr {
 			b.l.fail(e, "indexing a string")
 		}
-		if _, isMap := b.l.info.Types[e.X].Type.Underlying().(*types.Map); isMap || b.addressable(e.X) {
+		if _, isMap := b.typeOf(e.X).Underlying().(*types.Map); isMap || b.addressable(e.X) {
 			return b.load(b.loc(e), b.zeroOf(e))
 		}
 		x, i := b.expr(e.X), b.expr(e.Index)
@@ -1249,7 +1253,7 @@ func (b *fb) addressable(e ast.Expr) bool {
 		if sel == nil || sel.Kind() != types.FieldVal {
 			return false
 		}
-		if _, isPtr := b.l.info.Types[e.X].Type.Underlying().(*types.Pointer); isPtr {
+		if _, isPtr := b.typeOf(e.X).Underlying().(*types.Pointer); isPtr {
 			return true
 		}
 		return b.addressable(e.X)
@@ -1305,7 +1309,7 @@ func (b *fb) binary(e *ast.BinaryExpr) Expr {
 		}
 	}
 	op := e.Op.String()
-	t := b.l.info.Types[e.X].Type
+	t := b.typeOf(e.X)
 	if basic, ok := t.Underlying().(*types.Basic); ok {
 		if basic.Info()&types.IsString != 0 && op == "+" {
 			op = "++"
@@ -1329,10 +1333,10 @@ func (b *fb) binary(e *ast.BinaryExpr) Expr {
 }
 
 func (b *fb) composite(e *ast.CompositeLit) Expr {
-	t := b.l.info.Types[e].Type
+	t := b.typeOf(e)
 	switch u := t.Underlying().(type) {
 	case *types.Struct:
-		zero := b.l.zero(e, t).(Rec)
+		zero := b.zero(e, t).(Rec)
 		vals := make([]Expr, len(zero.Keys))
 		for i, v := range zero.Vals {
 			vals[i] = Const{v}
@@ -1351,7 +1355,7 @@ func (b *fb) composite(e *ast.CompositeLit) Expr {
 		}
 		return MkRec{Keys: zero.Keys, Vals: vals}
 	case *types.Map:
-		b.l.zero(e, t) // refuses key types that cannot be translated
+		b.zero(e, t) // refuses key types that cannot be translated
 		var keys, vals []Expr
 		for _, el := range e.Elts {
 			kv := el.(*ast.KeyValueExpr)
@@ -1370,7 +1374,7 @@ func (b *fb) composite(e *ast.CompositeLit) Expr {
 		}
 		if arr, ok := u.(*types.Array); ok {
 			for int64(len(elems)) < arr.Len() {
-				elems = append(elems, Const{b.l.zero(e, arr.Elem())})
+				elems = append(elems, Const{b.zero(e, arr.Elem())})
 			}
 		}
 		return MkSeq{elems}
@@ -1383,7 +1387,7 @@ func (b *fb) composite(e *ast.CompositeLit) Expr {
 func (b *fb) recv(ch ast.Expr, dst, ok string) {
 	c := b.expr(ch)
 	i := b.emit(&Instr{Op: OpSelect, Else: -1})
-	b.fn.Instrs[i].Cases = []SelCase{{Ch: c, Dst: dst, Ok: ok, Next: i + 1, Zero: b.l.zero(ch, b.l.info.Types[ch].Type.Underlying().(*types.Chan).Elem())}}
+	b.fn.Instrs[i].Cases = []SelCase{{Ch: c, Dst: dst, Ok: ok, Next: i + 1, Zero: b.zero(ch, b.typeOf(ch).Underlying().(*types.Chan).Elem())}}
 }
 
 func pkgFunc(info *types.Info, call *ast.CallExpr) (pkg, name string) {
@@ -1405,16 +1409,20 @@ func pkgFunc(info *types.Info, call *ast.CallExpr) (pkg, name string) {
 func (b *fb) call(e *ast.CallExpr, want int) []Expr {
 	info := b.l.info
 	if tv := info.Types[e.Fun]; tv.IsType() {
-		from, to := info.Types[e.Args[0]].Type.Underlying(), tv.Type.Underlying()
+		target := substType(tv.Type, b.env)
+		from, to := b.typeOf(e.Args[0]).Underlying(), target.Underlying()
 		fb, ok1 := from.(*types.Basic)
 		tb, ok2 := to.(*types.Basic)
 		if ok1 && ok2 && fb.Info()&types.IsInteger != 0 && tb.Info()&types.IsInteger != 0 {
 			return []Expr{b.expr(e.Args[0])}
 		}
+		if types.IsInterface(target) {
+			return []Expr{b.exprTo(e.Args[0], target)}
+		}
 		if types.Identical(from, to) {
 			return []Expr{b.expr(e.Args[0])}
 		}
-		b.l.fail(e, "the conversion to %s", tv.Type)
+		b.l.fail(e, "the conversion to %s", types.TypeString(target, types.RelativeTo(b.l.pkg)))
 	}
 	if id, ok := e.Fun.(*ast.Ident); ok {
 		if _, builtin := info.Uses[id].(*types.Builtin); builtin {
@@ -1435,10 +1443,29 @@ func (b *fb) call(e *ast.CallExpr, want int) []Expr {
 				b.syncCall(b.syncLoc(sel), syncName(owner), sel.Sel.Name, e)
 				return make([]Expr, want)
 			}
-			if types.IsInterface(s.Recv()) {
+			recvT := substType(s.Recv(), b.env)
+			if types.IsInterface(recvT) {
 				return b.ifaceCall(sel, e, want)
 			}
 			fn := s.Obj().(*types.Func)
+			if recvT != s.Recv() && types.IsInterface(methodOwner(s)) {
+				// A method of a type parameter: now that the type is known,
+				// call its own method.
+				named := recvT
+				if p, ok := named.(*types.Pointer); ok {
+					named = p.Elem()
+				}
+				var pkg *types.Package
+				if n, ok := named.(*types.Named); ok {
+					pkg = n.Obj().Pkg()
+				}
+				obj, index, _ := types.LookupFieldOrMethod(recvT, true, pkg, sel.Sel.Name)
+				concrete, ok := obj.(*types.Func)
+				if !ok || len(index) != 1 {
+					b.l.fail(e, "the call to %s on a type parameter", sel.Sel.Name)
+				}
+				return b.userCall(e, concrete, b.receiver(sel, concrete), want)
+			}
 			if recv := fn.Type().(*types.Signature).Recv(); recv != nil && types.IsInterface(recv.Type()) {
 				// Promoted from an embedded interface field.
 				index := s.Index()
@@ -1491,7 +1518,7 @@ func (b *fb) receiver(sel *ast.SelectorExpr, fn *types.Func) Expr {
 		case fieldIsPtr && ptrRecv:
 			return b.load(l, Ptr{})
 		case fieldIsPtr:
-			return b.load(b.deref(b.load(l, Ptr{})), b.l.zero(sel, p.Elem()))
+			return b.load(b.deref(b.load(l, Ptr{})), b.zero(sel, p.Elem()))
 		case ptrRecv:
 			if l.Kind != LPtr {
 				b.l.fail(sel, "taking the address of this expression")
@@ -1501,16 +1528,16 @@ func (b *fb) receiver(sel *ast.SelectorExpr, fn *types.Func) Expr {
 			}
 			return PtrAdd{X: l.Ptr, Path: l.Path}
 		}
-		return b.load(l, b.l.zero(sel, cur))
+		return b.load(l, b.zero(sel, cur))
 	}
-	_, isPtr := b.l.info.Types[sel.X].Type.Underlying().(*types.Pointer)
+	_, isPtr := b.typeOf(sel.X).Underlying().(*types.Pointer)
 	switch {
 	case ptrRecv && isPtr, !ptrRecv && !isPtr:
 		return b.expr(sel.X)
 	case ptrRecv:
 		return b.addr(sel.X)
 	default:
-		return b.load(b.deref(b.expr(sel.X)), b.l.zero(sel, b.l.info.Types[sel.X].Type.Underlying().(*types.Pointer).Elem()))
+		return b.load(b.deref(b.expr(sel.X)), b.zero(sel, b.typeOf(sel.X).Underlying().(*types.Pointer).Elem()))
 	}
 }
 
@@ -1523,15 +1550,18 @@ func (b *fb) userCall(e *ast.CallExpr, fn *types.Func, recv Expr, want int) []Ex
 	if notSupported(fd) {
 		b.l.fail(e, "the call to %s", name)
 	}
-	if sig := fn.Type().(*types.Signature); sig.TypeParams().Len() > 0 || sig.RecvTypeParams().Len() > 0 {
-		b.l.fail(e, "the call to the generic function %s", name)
-	}
+	name = b.instantiate(fn, e)
 	b.l.need(name)
 	var args []Expr
 	if recv != nil {
 		args = append(args, recv)
 	}
-	args = append(args, b.callArgs(e, fn.Type().(*types.Signature))...)
+	sig := fn.Type().(*types.Signature)
+	if inst := b.l.instances[name]; inst != nil {
+		// Use the parameter types of this copy, not the type parameters.
+		sig = substType(fn.Origin().Type(), inst.env).(*types.Signature)
+	}
+	args = append(args, b.callArgs(e, sig)...)
 	return b.emitCall(name, args, want, e)
 }
 
@@ -1542,14 +1572,14 @@ func (b *fb) pure(x Expr, at ast.Expr) Expr { return x }
 func (b *fb) emitCall(name string, args []Expr, want int, at ast.Expr) []Expr {
 	var rets []string
 	var out []Expr
-	if sig, ok := b.l.info.Types[at].Type.(*types.Tuple); ok {
+	if sig, ok := b.typeOf(at).(*types.Tuple); ok {
 		for i := 0; i < sig.Len(); i++ {
-			t := b.temp(b.l.zero(at, sig.At(i).Type()))
+			t := b.temp(b.zero(at, sig.At(i).Type()))
 			rets = append(rets, t)
 			out = append(out, Local{t})
 		}
 	} else if tv := b.l.info.Types[at]; tv.Type != nil && !tv.IsVoid() {
-		t := b.temp(b.l.zero(at, tv.Type))
+		t := b.temp(b.zero(at, tv.Type))
 		rets = append(rets, t)
 		out = append(out, Local{t})
 	}
@@ -1566,13 +1596,13 @@ func (b *fb) emitCall(name string, args []Expr, want int, at ast.Expr) []Expr {
 func (b *fb) builtin(name string, e *ast.CallExpr) []Expr {
 	switch name {
 	case "len":
-		if _, isChan := b.l.info.Types[e.Args[0]].Type.Underlying().(*types.Chan); isChan {
+		if _, isChan := b.typeOf(e.Args[0]).Underlying().(*types.Chan); isChan {
 			b.l.fail(e, "len of a channel")
 		}
-		if _, isMap := b.l.info.Types[e.Args[0]].Type.Underlying().(*types.Map); isMap {
+		if _, isMap := b.typeOf(e.Args[0]).Underlying().(*types.Map); isMap {
 			return []Expr{b.load(&Loc{Kind: LPtr, Ptr: b.expr(e.Args[0]), Map: true, Path: []PathElem{{Pseudo: "len"}}}, 0)}
 		}
-		if _, isSlice := b.l.info.Types[e.Args[0]].Type.Underlying().(*types.Slice); isSlice && b.addressable(e.Args[0]) && !b.inv {
+		if _, isSlice := b.typeOf(e.Args[0]).Underlying().(*types.Slice); isSlice && b.addressable(e.Args[0]) && !b.inv {
 			if l := b.loc(e.Args[0]); l.shared() {
 				// Reading the length does not touch the elements.
 				hdr := *l
@@ -1593,7 +1623,7 @@ func (b *fb) builtin(name string, e *ast.CallExpr) []Expr {
 		}
 		return []Expr{Append{x, elems}}
 	case "make":
-		t := b.l.info.Types[e].Type
+		t := b.typeOf(e)
 		switch u := t.Underlying().(type) {
 		case *types.Chan:
 			var capacity Expr = Const{0}
@@ -1605,9 +1635,9 @@ func (b *fb) builtin(name string, e *ast.CallExpr) []Expr {
 			b.emit(&Instr{Op: OpMakeChan, Dst: dst, X: capacity})
 			return []Expr{Local{dst}}
 		case *types.Slice:
-			return []Expr{Repeat{N: b.expr(e.Args[1]), V: Const{b.l.zero(e, u.Elem())}}}
+			return []Expr{Repeat{N: b.expr(e.Args[1]), V: Const{b.zero(e, u.Elem())}}}
 		case *types.Map:
-			b.l.zero(e, t)
+			b.zero(e, t)
 			dst := b.temp(Ptr{})
 			b.emit(&Instr{Op: OpNew, Dst: dst, X: MkMap{}})
 			return []Expr{Local{dst}}
@@ -1615,7 +1645,7 @@ func (b *fb) builtin(name string, e *ast.CallExpr) []Expr {
 		b.l.fail(e, "make(%s)", types.TypeString(t, types.RelativeTo(b.l.pkg)))
 	case "new":
 		dst := b.temp(Ptr{})
-		b.emit(&Instr{Op: OpNew, Dst: dst, X: Const{b.l.zero(e, b.l.info.Types[e.Args[0]].Type)}})
+		b.emit(&Instr{Op: OpNew, Dst: dst, X: Const{b.zero(e, b.typeOf(e.Args[0]))}})
 		return []Expr{Local{dst}}
 	case "panic":
 		msg := b.message(e.Args[0])
@@ -1633,9 +1663,9 @@ func (b *fb) builtin(name string, e *ast.CallExpr) []Expr {
 		b.emit(&Instr{Op: OpClose, X: b.expr(e.Args[0])})
 		return []Expr{nil}
 	case "delete":
-		u := b.l.info.Types[e.Args[0]].Type.Underlying().(*types.Map)
+		u := b.typeOf(e.Args[0]).Underlying().(*types.Map)
 		m := b.expr(e.Args[0])
-		b.emit(&Instr{Op: OpDelete, Loc: &Loc{Kind: LPtr, Ptr: m, Map: true, Path: []PathElem{{Key: b.expr(e.Args[1]), Zero: b.l.zero(e, u.Elem())}}}})
+		b.emit(&Instr{Op: OpDelete, Loc: &Loc{Kind: LPtr, Ptr: m, Map: true, Path: []PathElem{{Key: b.expr(e.Args[1]), Zero: b.zero(e, u.Elem())}}}})
 		return []Expr{nil}
 	case "print", "println":
 		return []Expr{nil}
@@ -1749,6 +1779,7 @@ func (b *fb) closure(lit *ast.FuncLit) (name string, captured []Expr) {
 	name = fmt.Sprintf("%s$%d", outer, b.l.lits[outer])
 	b.l.prog.Funcs[name] = nil
 	c := b.l.newFunc(name, b)
+	c.env = b.env
 	seen := map[types.Object]bool{}
 	ast.Inspect(lit.Body, func(n ast.Node) bool {
 		id, ok := n.(*ast.Ident)
@@ -1774,7 +1805,7 @@ func (b *fb) closure(lit *ast.FuncLit) (name string, captured []Expr) {
 		return true
 	})
 	c.cur, c.src = b.cur, b.src
-	c.sig, _ = b.l.info.Types[lit].Type.(*types.Signature)
+	c.sig, _ = b.typeOf(lit).(*types.Signature)
 	c.signature(lit.Type)
 	c.block(lit.Body)
 	c.finish(lit.Body)
@@ -1842,7 +1873,7 @@ func (b *fb) spawn(op Op, call *ast.CallExpr) {
 // heap cell is addressed by a pointer to the global itself.
 func (b *fb) syncAddr(sel *ast.SelectorExpr) Expr {
 	x := sel.X
-	if _, isPtr := b.l.info.Types[x].Type.Underlying().(*types.Pointer); isPtr && len(b.l.info.Selections[sel].Index()) == 1 {
+	if _, isPtr := b.typeOf(x).Underlying().(*types.Pointer); isPtr && len(b.l.info.Selections[sel].Index()) == 1 {
 		return b.expr(x)
 	}
 	l := b.syncLoc(sel)
@@ -1872,6 +1903,7 @@ func (b *fb) thunk(op Op, call *ast.CallExpr, body func(c *fb, p Expr), arg Expr
 	name := fmt.Sprintf("%s$%d", outer, b.l.lits[outer])
 	b.l.prog.Funcs[name] = nil
 	c := b.l.newFunc(name, b)
+	c.env = b.env
 	c.cur, c.src = b.cur, strings.TrimPrefix(strings.TrimPrefix(b.src, "defer "), "go ")
 	var args []Expr
 	if g, ok := arg.(Const); ok {
@@ -1938,7 +1970,7 @@ func (b *fb) stmt(s ast.Stmt) {
 				if id.Name == "_" {
 					continue
 				}
-				var v Expr = Const{b.l.zero(id, b.l.info.Defs[id].Type())}
+				var v Expr = Const{b.zero(id, b.l.info.Defs[id].Type())}
 				if len(vs.Values) > 0 {
 					v = b.exprTo(vs.Values[i], b.l.info.Defs[id].Type())
 				}
@@ -1983,7 +2015,7 @@ func (b *fb) stmt(s ast.Stmt) {
 			// after the deferred calls.
 			var vals []Expr
 			for i, a := range args {
-				t := b.temp(b.l.zero(s, b.named[i].Type()))
+				t := b.temp(b.zero(s, b.named[i].Type()))
 				b.emit(&Instr{Op: OpAssign, Dst: t, X: a})
 				vals = append(vals, Local{t})
 			}
@@ -2086,7 +2118,7 @@ func (b *fb) assign(s *ast.AssignStmt) {
 		l := b.loc(s.Lhs[0])
 		cur := b.load(l, 0)
 		y := b.expr(s.Rhs[0])
-		if basic, isBasic := b.l.info.Types[s.Lhs[0]].Type.Underlying().(*types.Basic); isBasic && basic.Info()&types.IsString != 0 {
+		if basic, isBasic := b.typeOf(s.Lhs[0]).Underlying().(*types.Basic); isBasic && basic.Info()&types.IsString != 0 {
 			op = "++"
 		}
 		if op == "/" || op == "%" {
@@ -2097,7 +2129,7 @@ func (b *fb) assign(s *ast.AssignStmt) {
 	}
 	if len(s.Lhs) == 2 && len(s.Rhs) == 1 {
 		if u, ok := s.Rhs[0].(*ast.UnaryExpr); ok && u.Op == token.ARROW {
-			v := b.temp(b.l.zero(u, b.l.info.Types[u.X].Type.Underlying().(*types.Chan).Elem()))
+			v := b.temp(b.zero(u, b.typeOf(u.X).Underlying().(*types.Chan).Elem()))
 			okv := b.temp(false)
 			b.recv(u.X, v, okv)
 			set(s.Lhs[0], Local{v})
@@ -2107,8 +2139,8 @@ func (b *fb) assign(s *ast.AssignStmt) {
 	}
 	if len(s.Lhs) == 2 && len(s.Rhs) == 1 {
 		if ix, ok := s.Rhs[0].(*ast.IndexExpr); ok {
-			if u, isMap := b.l.info.Types[ix.X].Type.Underlying().(*types.Map); isMap {
-				v, okv := b.temp(b.l.zero(ix, u.Elem())), b.temp(false)
+			if u, isMap := b.typeOf(ix.X).Underlying().(*types.Map); isMap {
+				v, okv := b.temp(b.zero(ix, u.Elem())), b.temp(false)
 				b.emit(&Instr{Op: OpLoad, Dst: v, Ok: okv, Loc: b.loc(ix)})
 				set(s.Lhs[0], Local{v})
 				set(s.Lhs[1], Local{okv})
@@ -2130,7 +2162,7 @@ func (b *fb) assign(s *ast.AssignStmt) {
 	if len(s.Lhs) == 2 && len(s.Rhs) == 1 {
 		if ta, ok := s.Rhs[0].(*ast.TypeAssertExpr); ok {
 			v, okv := b.assertOk(ta)
-			tv, tok := b.temp(b.l.zero(ta, b.typeOf(ta.Type))), b.temp(false)
+			tv, tok := b.temp(b.zero(ta, b.typeOf(ta.Type))), b.temp(false)
 			b.emit(&Instr{Op: OpAssign, Dst: tv, X: v})
 			b.emit(&Instr{Op: OpAssign, Dst: tok, X: okv})
 			set(s.Lhs[0], Local{tv})
@@ -2169,7 +2201,7 @@ func (b *fb) assign(s *ast.AssignStmt) {
 		if to == nil {
 			to = b.typeOf(r)
 		}
-		t := b.temp(b.l.zero(r, to))
+		t := b.temp(b.zero(r, to))
 		b.emit(&Instr{Op: OpAssign, Dst: t, X: b.exprTo(r, to)})
 		vals = append(vals, Local{t})
 	}
@@ -2206,7 +2238,7 @@ func (b *fb) forStmt(s *ast.ForStmt, label string) {
 	for _, id := range perIter {
 		obj := b.l.info.Defs[id]
 		name := b.names[obj]
-		t := b.temp(b.l.zero(id, obj.Type()))
+		t := b.temp(b.zero(id, obj.Type()))
 		b.emit(&Instr{Op: OpLoad, Dst: t, Loc: &Loc{Kind: LPtr, Ptr: Local{name}}})
 		b.emit(&Instr{Op: OpNew, Dst: name, X: Local{t}})
 	}
@@ -2224,7 +2256,7 @@ func (b *fb) forStmt(s *ast.ForStmt, label string) {
 }
 
 func (b *fb) rangeStmt(s *ast.RangeStmt, label string) {
-	t := b.l.info.Types[s.X].Type.Underlying()
+	t := b.typeOf(s.X).Underlying()
 	lp := &loop{label: label}
 	setVar := func(e ast.Expr, v Expr) {
 		if e == nil {
@@ -2251,11 +2283,11 @@ func (b *fb) rangeStmt(s *ast.RangeStmt, label string) {
 	if _, isChan := t.(*types.Chan); isChan {
 		ch := b.temp(Chan{})
 		b.emit(&Instr{Op: OpAssign, Dst: ch, X: b.expr(s.X)})
-		v := b.temp(b.l.zero(s, t.(*types.Chan).Elem()))
+		v := b.temp(b.zero(s, t.(*types.Chan).Elem()))
 		ok := b.temp(false)
 		head := b.here()
 		i := b.emit(&Instr{Op: OpSelect, Else: -1})
-		b.fn.Instrs[i].Cases = []SelCase{{Ch: Local{ch}, Dst: v, Ok: ok, Next: i + 1, Zero: b.l.zero(s, t.(*types.Chan).Elem())}}
+		b.fn.Instrs[i].Cases = []SelCase{{Ch: Local{ch}, Dst: v, Ok: ok, Next: i + 1, Zero: b.zero(s, t.(*types.Chan).Elem())}}
 		br := b.emit(&Instr{Op: OpIf, X: Local{ok}})
 		setVar(s.Key, Local{v})
 		b.loops = append(b.loops, lp)
@@ -2277,13 +2309,13 @@ func (b *fb) rangeStmt(s *ast.RangeStmt, label string) {
 		b.emit(&Instr{Op: OpAssign, Dst: m, X: b.expr(s.X)})
 		rem := b.temp(SetVal{})
 		b.emit(&Instr{Op: OpLoad, Dst: rem, Loc: &Loc{Kind: LPtr, Ptr: Local{m}, Map: true, Path: []PathElem{{Pseudo: "keys"}}}})
-		k := b.temp(b.l.zero(s, u.Key()))
-		v, present := b.temp(b.l.zero(s, u.Elem())), b.temp(false)
+		k := b.temp(b.zero(s, u.Key()))
+		v, present := b.temp(b.zero(s, u.Elem())), b.temp(false)
 		head := b.here()
 		br := b.emit(&Instr{Op: OpIf, X: Un{"!", SetEmpty{Local{rem}}}})
 		b.emit(&Instr{Op: OpChooseFrom, Dst: k, X: Local{rem}})
 		b.emit(&Instr{Op: OpAssign, Dst: rem, X: SetWithout{Local{rem}, Local{k}}})
-		b.emit(&Instr{Op: OpLoad, Dst: v, Ok: present, Loc: &Loc{Kind: LPtr, Ptr: Local{m}, Map: true, Path: []PathElem{{Key: Local{k}, Zero: b.l.zero(s, u.Elem())}}}})
+		b.emit(&Instr{Op: OpLoad, Dst: v, Ok: present, Loc: &Loc{Kind: LPtr, Ptr: Local{m}, Map: true, Path: []PathElem{{Key: Local{k}, Zero: b.zero(s, u.Elem())}}}})
 		skip := b.emit(&Instr{Op: OpIf, X: Local{present}})
 		setVar(s.Key, Local{k})
 		setVar(s.Value, Local{v})
@@ -2310,7 +2342,7 @@ func (b *fb) rangeStmt(s *ast.RangeStmt, label string) {
 		switch t.(type) {
 		case *types.Slice, *types.Array:
 		default:
-			b.l.fail(s, "range over a %s", b.l.info.Types[s.X].Type)
+			b.l.fail(s, "range over a %s", b.typeOf(s.X))
 		}
 		seq = b.temp(Seq{})
 		b.emit(&Instr{Op: OpAssign, Dst: seq, X: b.expr(s.X)})
@@ -2432,9 +2464,9 @@ func (b *fb) selectStmt(s *ast.SelectStmt) {
 					continue
 				}
 			}
-			p.c = SelCase{Ch: b.expr(u.X), Zero: b.l.zero(u, b.l.info.Types[u.X].Type.Underlying().(*types.Chan).Elem())}
+			p.c = SelCase{Ch: b.expr(u.X), Zero: b.zero(u, b.typeOf(u.X).Underlying().(*types.Chan).Elem())}
 			if len(p.lhs) > 0 {
-				p.c.Dst = b.temp(b.l.zero(u, b.l.info.Types[u.X].Type.Underlying().(*types.Chan).Elem()))
+				p.c.Dst = b.temp(b.zero(u, b.typeOf(u.X).Underlying().(*types.Chan).Elem()))
 			}
 			if len(p.lhs) > 1 {
 				p.c.Ok = b.temp(false)

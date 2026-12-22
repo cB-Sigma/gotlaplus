@@ -28,7 +28,138 @@ func (l *lowerer) tag(t types.Type) string {
 	})
 }
 
-func (b *fb) typeOf(e ast.Expr) types.Type { return b.l.info.Types[e].Type }
+// typeOf is the type of an expression, with the type parameters of the
+// generic function being translated replaced by its type arguments.
+func (b *fb) typeOf(e ast.Expr) types.Type { return substType(b.l.info.Types[e].Type, b.env) }
+
+func (b *fb) zero(at ast.Node, t types.Type) Value { return b.l.zero(at, substType(t, b.env)) }
+
+// instance is one use of a generic function or method: its declaration and
+// what its type parameters stand for.
+type instance struct {
+	decl string
+	env  map[*types.TypeParam]types.Type
+}
+
+// substType replaces type parameters in t by what env says they are.
+func substType(t types.Type, env map[*types.TypeParam]types.Type) types.Type {
+	if len(env) == 0 || t == nil {
+		return t
+	}
+	sub := func(t types.Type) types.Type { return substType(t, env) }
+	tuple := func(tu *types.Tuple) *types.Tuple {
+		vars := make([]*types.Var, tu.Len())
+		for i := range vars {
+			v := tu.At(i)
+			vars[i] = types.NewVar(v.Pos(), v.Pkg(), v.Name(), sub(v.Type()))
+		}
+		return types.NewTuple(vars...)
+	}
+	switch t := t.(type) {
+	case *types.TypeParam:
+		if r, ok := env[t]; ok {
+			return r
+		}
+	case *types.Pointer:
+		return types.NewPointer(sub(t.Elem()))
+	case *types.Slice:
+		return types.NewSlice(sub(t.Elem()))
+	case *types.Array:
+		return types.NewArray(sub(t.Elem()), t.Len())
+	case *types.Map:
+		return types.NewMap(sub(t.Key()), sub(t.Elem()))
+	case *types.Chan:
+		return types.NewChan(t.Dir(), sub(t.Elem()))
+	case *types.Tuple:
+		return tuple(t)
+	case *types.Signature:
+		return types.NewSignatureType(nil, nil, nil, tuple(t.Params()), tuple(t.Results()), t.Variadic())
+	case *types.Struct:
+		fields := make([]*types.Var, t.NumFields())
+		tags := make([]string, t.NumFields())
+		for i := range fields {
+			f := t.Field(i)
+			fields[i] = types.NewField(f.Pos(), f.Pkg(), f.Name(), sub(f.Type()), f.Embedded())
+			tags[i] = t.Tag(i)
+		}
+		return types.NewStruct(fields, tags)
+	case *types.Named:
+		if t.TypeArgs().Len() == 0 {
+			return t
+		}
+		args := make([]types.Type, t.TypeArgs().Len())
+		for i := range args {
+			args[i] = sub(t.TypeArgs().At(i))
+		}
+		if inst, err := types.Instantiate(nil, t.Origin(), args, false); err == nil {
+			return inst
+		}
+	}
+	return t
+}
+
+// instantiate names the copy of a generic function or method that a call
+// needs, and records what its type parameters stand for. It returns the
+// plain name for a function that is not generic.
+func (b *fb) instantiate(fn *types.Func, call *ast.CallExpr) string {
+	orig := fn.Origin()
+	name := b.l.funcName(orig)
+	sig := orig.Type().(*types.Signature)
+	var params *types.TypeParamList
+	var args []types.Type
+	switch {
+	case sig.TypeParams().Len() > 0:
+		params = sig.TypeParams()
+		var id *ast.Ident
+		fun := ast.Unparen(call.Fun)
+		if ix, ok := fun.(*ast.IndexExpr); ok {
+			fun = ix.X
+		}
+		if ix, ok := fun.(*ast.IndexListExpr); ok {
+			fun = ix.X
+		}
+		switch f := fun.(type) {
+		case *ast.Ident:
+			id = f
+		case *ast.SelectorExpr:
+			id = f.Sel
+		}
+		inst, ok := b.l.info.Instances[id]
+		if id == nil || !ok {
+			b.l.fail(call, "this use of the generic function %s", name)
+		}
+		for i := 0; i < inst.TypeArgs.Len(); i++ {
+			args = append(args, substType(inst.TypeArgs.At(i), b.env))
+		}
+	case sig.RecvTypeParams().Len() > 0:
+		params = sig.RecvTypeParams()
+		recv := substType(fn.Type().(*types.Signature).Recv().Type(), b.env)
+		if p, ok := recv.(*types.Pointer); ok {
+			recv = p.Elem()
+		}
+		named, ok := recv.(*types.Named)
+		if !ok || named.TypeArgs().Len() != params.Len() {
+			b.l.fail(call, "this call of the generic method %s", name)
+		}
+		for i := 0; i < named.TypeArgs().Len(); i++ {
+			args = append(args, named.TypeArgs().At(i))
+		}
+	default:
+		return name
+	}
+	env := map[*types.TypeParam]types.Type{}
+	tags := make([]string, len(args))
+	for i, a := range args {
+		if _, open := a.(*types.TypeParam); open {
+			b.l.fail(call, "this use of the generic function %s", name)
+		}
+		env[params.At(i)] = a
+		tags[i] = b.l.tag(a)
+	}
+	full := name + "[" + strings.Join(tags, ",") + "]"
+	b.l.instances[full] = &instance{decl: name, env: env}
+	return full
+}
 
 func (b *fb) isNil(e ast.Expr) bool {
 	for {
@@ -49,14 +180,22 @@ func (b *fb) exprTo(e ast.Expr, to types.Type) Expr {
 		if to == nil {
 			b.l.fail(e, "nil here")
 		}
-		return Const{b.l.zero(e, to)}
+		return Const{b.zero(e, to)}
 	}
 	return b.conv(b.expr(e), b.typeOf(e), to)
 }
 
 func (b *fb) conv(x Expr, from, to types.Type) Expr {
+	from, to = substType(from, b.env), substType(to, b.env)
 	if to == nil || from == nil || !types.IsInterface(to) || types.IsInterface(from) {
 		return x
+	}
+	named := from
+	if p, ok := named.(*types.Pointer); ok {
+		named = p.Elem()
+	}
+	if n, ok := named.(*types.Named); ok && n.TypeArgs().Len() > 0 && to.Underlying().(*types.Interface).NumMethods() > 0 {
+		panic(&Unsupported{Pos: b.cur, What: "a value of the generic type " + b.l.tag(from) + " stored in an interface with methods"})
 	}
 	return MkRec{Keys: ifaceKeys, Vals: []Expr{Const{b.l.tag(from)}, x}}
 }
@@ -166,7 +305,7 @@ func (b *fb) ifaceCall(sel *ast.SelectorExpr, e *ast.CallExpr, want int) []Expr 
 	b.emit(&Instr{Op: OpAssign, Dst: x, X: b.expr(sel.X)})
 	args := b.callArgs(e, s.Obj().Type().(*types.Signature))
 	rets, out := b.resultTemps(e)
-	b.invoke(Local{x}, s.Recv(), sel.Sel.Name, args, rets, e)
+	b.invoke(Local{x}, substType(s.Recv(), b.env), sel.Sel.Name, args, rets, e)
 	for len(out) < want {
 		out = append(out, nil)
 	}
@@ -341,7 +480,7 @@ func (b *fb) dynRecv(val Expr, dyn types.Type, index []int, fn *types.Func, at a
 		return val
 	case dynPtr:
 		elem := cur.Underlying().(*types.Pointer).Elem()
-		return b.load(b.deref(val), b.l.zero(at, elem))
+		return b.load(b.deref(val), b.zero(at, elem))
 	}
 	b.l.fail(at, "calling the pointer method %s on a value held in an interface", fn.Name())
 	return nil
@@ -376,11 +515,11 @@ func (b *fb) callArgs(e *ast.CallExpr, sig *types.Signature) []Expr {
 func (b *fb) resultTemps(at ast.Expr) (rets []string, out []Expr) {
 	if sig, ok := b.typeOf(at).(*types.Tuple); ok {
 		for i := 0; i < sig.Len(); i++ {
-			t := b.temp(b.l.zero(at, sig.At(i).Type()))
+			t := b.temp(b.zero(at, sig.At(i).Type()))
 			rets, out = append(rets, t), append(out, Local{t})
 		}
 	} else if tv := b.l.info.Types[at]; tv.Type != nil && !tv.IsVoid() {
-		t := b.temp(b.l.zero(at, tv.Type))
+		t := b.temp(b.zero(at, tv.Type))
 		rets, out = append(rets, t), append(out, Local{t})
 	}
 	return rets, out
@@ -413,7 +552,7 @@ func (b *fb) assertExpr(e *ast.TypeAssertExpr) Expr {
 	t := b.typeOf(e.Type)
 	x := b.temp(nilIface())
 	b.emit(&Instr{Op: OpAssign, Dst: x, X: b.expr(e.X)})
-	out := b.temp(b.l.zero(e, t))
+	out := b.temp(b.zero(e, t))
 	b.checks = append(b.checks, Guard{Cond: b.typeTest(Local{x}, t), Msg: "interface conversion: the value is not a " + b.l.tag(t)})
 	b.emit(&Instr{Op: OpAssign, Dst: out, X: b.asserted(Local{x}, t)})
 	return Local{out}
@@ -425,7 +564,7 @@ func (b *fb) assertOk(e *ast.TypeAssertExpr) (v, ok Expr) {
 	x := b.temp(nilIface())
 	b.emit(&Instr{Op: OpAssign, Dst: x, X: b.expr(e.X)})
 	cond := b.typeTest(Local{x}, t)
-	return Cond{cond, b.asserted(Local{x}, t), Const{b.l.zero(e, t)}}, cond
+	return Cond{cond, b.asserted(Local{x}, t), Const{b.zero(e, t)}}, cond
 }
 
 func (b *fb) typeSwitch(s *ast.TypeSwitchStmt) {
@@ -504,7 +643,7 @@ func (b *fb) defineObj(obj *types.Var, at ast.Node, v Expr) {
 	}
 	var zero Value = Ptr{}
 	if !b.l.escaped[obj] {
-		zero = b.l.zero(at, obj.Type())
+		zero = b.zero(at, obj.Type())
 	}
 	name := b.declare(obj.Name(), zero)
 	b.names[obj] = name
