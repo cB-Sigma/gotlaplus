@@ -192,6 +192,9 @@ type Loc struct {
 	Name string // LGlobal, LLocal
 	Ptr  Expr   // LPtr
 	Path []PathElem
+	// Header marks a read of a slice's length only. It does not conflict
+	// with a write to one of the slice's elements.
+	Header bool
 }
 
 func (l *Loc) shared() bool { return l.Kind != LLocal }
@@ -293,6 +296,25 @@ func (in *Instr) Visible() bool {
 	return true
 }
 
+// access reports the shared memory an instruction reads or writes, if any.
+// By construction an instruction touches at most one shared location.
+func (in *Instr) access() (loc *Loc, write, ok bool) {
+	switch in.Op {
+	case OpLoad:
+		return in.Loc, false, in.Loc.shared()
+	case OpStore:
+		return in.Loc, true, in.Loc.shared()
+	case OpAssign, OpIf:
+		walkExpr(in.X, func(x Expr) {
+			if r, isRead := x.(Read); isRead && r.Loc.shared() && loc == nil {
+				loc = r.Loc
+			}
+		})
+		return loc, false, loc != nil
+	}
+	return nil, false, false
+}
+
 type LocalVar struct {
 	Name string
 	Zero Value
@@ -324,6 +346,7 @@ type Program struct {
 	Name       string // module name
 	File       string
 	API        bool // exported functions are actions; otherwise main runs once
+	Race       bool // report data races
 	Callers    int  // API mode: how many goroutines call the actions
 	Globals    []*Global
 	Funcs      map[string]*Func

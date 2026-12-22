@@ -77,7 +77,7 @@
 <h2 id="examples">Examples</h2>
 <p>Plain Go programs in <a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/check"><code>examples/check</code></a>, each in a broken and a fixed version.</p>
 <ul class="bugs">
-<li><b>counter</b> <small>panic: lost update</small><p>Two goroutines read a counter, then both write it.</p></li>
+<li><b>counter</b> <small>data race on count</small><p>Two goroutines read a counter, then both write it.</p></li>
 <li><b>philosophers</b> <small>deadlock</small><p>Everyone picks up the left fork first.</p></li>
 <li><b>boundedqueue</b> <small>deadlock</small><p>A blocking queue calls <code>Signal</code> where it needs <code>Broadcast</code>.</p></li>
 <li><b>twophase</b> <small>invariant: Atomic is false</small><p>A participant in a two-phase commit times out and aborts on its own.</p></li>
@@ -120,7 +120,7 @@
 </table>
 <h2 id="about">About</h2>
 <p>gotlaplus is a project by Abhinav Gautam.</p>
-<p>Under the hood, gotlaplus turns each Go statement into a TLA+ action and lets <a href="https://github.com/tlaplus/tlaplus">TLC</a> explore every reachable state. A second, built-in search walks the same actions without Java, and the two must agree. CI holds them to that on 32 programs.</p>
+<p>Under the hood, gotlaplus turns each Go statement into a TLA+ action and lets <a href="https://github.com/tlaplus/tlaplus">TLC</a> explore every reachable state. A second, built-in search walks the same actions without Java, and the two must agree. CI holds them to that on 38 programs.</p>
 <p>Inspired by <a href="https://tla-ts.com">TLA-ts</a>.</p>
 
 </main>
@@ -190,17 +190,7 @@
     ['main', 'go func() {', 11, {count: 0}, 'and g2'],
     ['main', 'for i := 0; i < 2; i++ {', 9, {count: 0}, ''],
     ['g2', 'defer wg.Done()', 12, {count: 0}, ''],
-    ['g1', 'v := count', 13, {count: 0, g1: 0}, 'g1 reads 0'],
-    ['g2', 'v := count', 13, {count: 0, g1: 0, g2: 0}, 'g2 also reads 0, before g1 has written'],
-    ['g1', 'count = v + 1', 14, {count: 1, g1: 0, g2: 0}, 'g1 writes 0 + 1'],
-    ['g1', '}', 15, {count: 1, g2: 0}, ''],
-    ['g1', 'wg.Done()', 12, {count: 1, g2: 0}, ''],
-    ['g2', 'count = v + 1', 14, {count: 1, g2: 0}, 'g2 writes 0 + 1 as well: one update is lost'],
-    ['g2', '}', 15, {count: 1}, ''],
-    ['g2', 'wg.Done()', 12, {count: 1}, ''],
-    ['main', 'wg.Wait()', 17, {count: 1}, ''],
-    ['main', 'if count != 2 {', 18, {count: 1}, ''],
-    ['main', 'panic("lost update")', 19, {count: 1}, 'panic: lost update']
+    ['g1', 'v := count', 13, {count: 0, g1: 0}, 'g1 has read 0 and will write next. g2 is about to read. Nothing orders them: a data race.']
   ];
   var srcEl = document.getElementById('src'), stepsEl = document.getElementById('steps');
   var stateEl = document.getElementById('state'), posEl = document.getElementById('pos');
@@ -267,8 +257,8 @@
         '<em>TLC checked all 137 states and found no violation.</em>';
     } else {
       source(bugSrc);
-      verdict.textContent = 'panic: lost update';
-      show(12);
+      verdict.textContent = 'data race on count';
+      show(11);
     }
   }
   bugTab.onclick = function () { mode(false); };

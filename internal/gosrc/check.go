@@ -13,12 +13,14 @@ const (
 	Panic           Kind = "panic"
 	Deadlock        Kind = "deadlock"
 	Leak            Kind = "goroutine leak"
+	Race            Kind = "data race"
 	InvariantBroken Kind = "invariant"
 )
 
 // Violation is something that went wrong, with the steps that lead to it.
 type Violation struct {
 	Kind    Kind
+	Subject string // data race: " on <variable>" when it has a name
 	Message string
 	Trace   []Step
 	Blocked []string // deadlock and leak: where each stuck goroutine is
@@ -118,6 +120,11 @@ func (m *Machine) violates(s *State) *Violation {
 			return &Violation{Kind: Panic, Message: g.panic}
 		}
 	}
+	if m.P.Race {
+		if v := m.race(s); v != nil {
+			return v
+		}
+	}
 	if m.P.API && !m.quiescent(s) {
 		return nil
 	}
@@ -147,7 +154,7 @@ func (m *Machine) stuck(s *State) *Violation {
 // steps of one goroutine on one source line are shown as a single row.
 func (v *Violation) Format(p *Program) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s: %s\n", v.Kind, v.Message)
+	fmt.Fprintf(&b, "%s%s: %s\n", v.Kind, v.Subject, v.Message)
 	for _, bl := range v.Blocked {
 		fmt.Fprintf(&b, "  %s\n", bl)
 	}

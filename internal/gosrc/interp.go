@@ -2,6 +2,7 @@ package gosrc
 
 import (
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 )
@@ -972,4 +973,122 @@ func goroutineName(p *Program, id string) string {
 		return "main"
 	}
 	return "g" + strings.TrimPrefix(id, "0.")
+}
+
+// access is a pending read or write of shared memory.
+type access struct {
+	g      string
+	in     *Instr
+	write  bool
+	header bool
+	root   string
+	path   []any
+}
+
+// pendingAccess is what goroutine g is about to read or write, if its next
+// step touches shared memory and would not panic first.
+func (m *Machine) pendingAccess(s *State, g *goroutine) (a access, ok bool) {
+	if g.panic != "" {
+		return a, false
+	}
+	in := m.instr(g)
+	if in == nil {
+		return a, false
+	}
+	loc, write, has := in.access()
+	if !has {
+		return a, false
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			if _, isRT := r.(runtimeError); isRT {
+				ok = false
+				return
+			}
+			panic(r)
+		}
+	}()
+	e := env{s, g.stack[len(g.stack)-1]}
+	for _, c := range in.Checks {
+		if !e.eval(c.Cond).(bool) {
+			return a, false
+		}
+	}
+	a = access{g: g.id, in: in, write: write, header: loc.Header, path: e.path(loc.Path)}
+	if loc.Kind == LGlobal {
+		a.root = "G" + loc.Name
+		return a, true
+	}
+	p := e.eval(loc.Ptr).(Ptr)
+	a.root = "H" + p.ID
+	a.path = append(append([]any(nil), p.Path...), a.path...)
+	return a, true
+}
+
+func isPrefix(p, q []any) bool {
+	if len(p) > len(q) {
+		return false
+	}
+	for i := range p {
+		if p[i] != q[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// conflict reports whether two pending accesses are a data race: the same
+// memory, at least one a write.
+func conflict(a, b access) bool {
+	if a.root != b.root || (!a.write && !b.write) {
+		return false
+	}
+	switch {
+	case a.header:
+		return isPrefix(b.path, a.path)
+	case b.header:
+		return isPrefix(a.path, b.path)
+	}
+	return isPrefix(a.path, b.path) || isPrefix(b.path, a.path)
+}
+
+// race finds two goroutines that are both about to touch the same memory,
+// one of them writing. Both steps are enabled in the same state, so nothing
+// orders them: that is a data race.
+func (m *Machine) race(s *State) *Violation {
+	ids := sortedKeys(s.gs)
+	sort.Slice(ids, func(i, j int) bool { return idLess(ids[i], ids[j]) })
+	var pending []access
+	for _, id := range ids {
+		if a, ok := m.pendingAccess(s, s.gs[id]); ok {
+			pending = append(pending, a)
+		}
+	}
+	for i, a := range pending {
+		for _, b := range pending[i+1:] {
+			if !conflict(a, b) {
+				continue
+			}
+			if !a.write {
+				a, b = b, a
+			}
+			verb := "reads"
+			if b.write {
+				verb = "writes"
+			}
+			what := ""
+			if strings.HasPrefix(a.root, "G") {
+				what = " on " + a.root[1:]
+			}
+			return &Violation{Kind: Race, Message: fmt.Sprintf("%s writes at %s:%d while %s %s at %s:%d",
+				goroutineName(m.P, a.g), filepath.Base(a.in.Pos.Filename), a.in.Pos.Line,
+				goroutineName(m.P, b.g), verb, filepath.Base(b.in.Pos.Filename), b.in.Pos.Line),
+				Subject: what,
+				Blocked: []string{
+					fmt.Sprintf("%s is about to run %s:%d  %s", goroutineName(m.P, a.g), filepath.Base(a.in.Pos.Filename), a.in.Pos.Line, a.in.Src),
+					fmt.Sprintf("%s is about to run %s:%d  %s", goroutineName(m.P, b.g), filepath.Base(b.in.Pos.Filename), b.in.Pos.Line, b.in.Src),
+				}}
+		}
+	}
+	return nil
 }

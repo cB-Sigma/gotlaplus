@@ -20,7 +20,7 @@ func outcome(r *Report) string {
 	if r.Violation == nil {
 		return "ok"
 	}
-	return string(r.Violation.Kind) + ": " + r.Violation.Message
+	return string(r.Violation.Kind) + r.Violation.Subject + ": " + r.Violation.Message
 }
 
 // Every file in testdata starts with "// want: " and the expected outcome.
@@ -59,7 +59,7 @@ func TestPrograms(t *testing.T) {
 }
 
 var examples = map[string]string{
-	"counter":            "panic: lost update",
+	"counter":            "data race on count: g1 writes at counter.go:15 while g2 reads at counter.go:14",
 	"counter-fixed":      "ok",
 	"boundedqueue":       "deadlock",
 	"boundedqueue-fixed": "ok",

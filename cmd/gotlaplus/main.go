@@ -30,7 +30,8 @@ goroutines. In any other package the exported functions are called in
 every order, with every argument from a small set of values.
 
 Exported functions of type func() bool are rules that must always hold.
-A panic, a deadlock and a goroutine that can never finish are violations.
+A panic, a data race, a deadlock and a goroutine that can never finish
+are violations.
 
 Flags:
 `
@@ -45,6 +46,7 @@ func main() {
 	fs := flags(&cfg)
 	ints := fs.Lookup("ints")
 	fs.Parse(os.Args[2:])
+	cfg.NoRace = fs.Lookup("race").Value.String() == "false"
 	files, err := sources(fs.Args())
 	if err == nil {
 		cfg.Ints, err = parseInts(ints.Value.String())
@@ -83,6 +85,8 @@ func flags(cfg *gosrc.Config) *flag.FlagSet {
 	fs.BoolVar(&cfg.Download, "download-tlc", false, "download the TLA+ tools if no tla2tools.jar is found")
 	fs.IntVar(&cfg.Callers, "callers", 1, "`number` of goroutines calling the exported functions at once (packages without main)")
 	fs.String("ints", "0,1,2", "`values` an int parameter of an exported function can take")
+	race := fs.Bool("race", true, "report data races")
+	_ = race
 	fs.IntVar(&cfg.MaxStates, "max-states", 1_000_000, "stop the built-in search after this `many` states")
 	fs.Usage = func() {
 		fmt.Fprint(os.Stderr, usage)

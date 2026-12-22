@@ -37,8 +37,8 @@ var reserved = map[string]bool{"heap": true, "chans": true, "routines": true, "v
 	"Deref": true, "Store": true, "PtrAt": true, "Stack": true, "Top": true, "At": true, "ReplaceTop": true, "SetTop": true, "Bump": true,
 	"NewId": true, "Call": true, "Spawn": true, "Panic": true, "Before": true, "Init": true, "Next": true, "Run": true, "Return": true,
 	"NewFrame": true, "Internal": true, "NoPanic": true, "Receives": true, "Sends": true, "Deliver": true, "GoDiv": true, "GoMod": true,
-	"Quiescent": true, "f": true, "g": true, "h": true, "c": true, "cur": true, "Len": true, "Head": true, "Tail": true, "Append": true,
-	"SubSeq": true, "Seq": true, "i": true, "d": true, "s": true, "v": true, "a": true, "b": true, "p": true, "x": true, "hp": true,
+	"Quiescent": true, "Access": true, "Races": true, "NoAccess": true, "IsPrefix": true, "NoDataRace": true, "f": true, "g": true, "h": true, "c": true, "cur": true, "Len": true, "Head": true, "Tail": true, "Append": true,
+	"SubSeq": true, "Seq": true, "q": true, "i": true, "d": true, "s": true, "v": true, "a": true, "b": true, "p": true, "x": true, "hp": true,
 	"path": true, "fn": true, "args": true, "label": true, "callee": true, "c1": true, "c2": true, "c3": true, "c4": true, "c5": true, "c6": true,
 	"c7": true, "c8": true, "c9": true, "Spec": true, "Me": true, "Int": true, "Nat": true, "TRUE": true, "FALSE": true, "BOOLEAN": true, "STRING": true, "Cardinality": true}
 
@@ -606,6 +606,67 @@ func (em *emitter) channelTables() string {
 	return b.String()
 }
 
+// accessTable defines what each goroutine is about to read or write, for
+// the data race check.
+func (em *emitter) accessTable() string {
+	var rows []string
+	for _, name := range em.p.Order {
+		f := em.p.Funcs[name]
+		if f == nil || name == "$init" {
+			continue
+		}
+		for _, in := range f.Instrs {
+			loc, write, ok := in.access()
+			if !ok {
+				continue
+			}
+			fr := "Top(g)"
+			cond := "At(g, \"" + in.Label + "\")"
+			for _, c := range in.Checks {
+				cond += " /\\ " + em.x(c.Cond, fr)
+			}
+			var where string
+			if loc.Kind == LGlobal {
+				where = "glob |-> " + tlaString(loc.Name) + ", id |-> <<>>, path |-> " + em.pathSeq(loc.Path, fr)
+			} else {
+				p := em.x(loc.Ptr, fr)
+				path := p + ".path"
+				if len(loc.Path) > 0 {
+					path += " \\o " + em.pathSeq(loc.Path, fr)
+				}
+				where = "glob |-> \"\", id |-> " + p + ".id, path |-> " + path
+			}
+			rows = append(rows, fmt.Sprintf("%s ->\n           [w |-> %s, hdr |-> %s, %s]", cond, tlaValue(write), tlaValue(loc.Header), where))
+		}
+	}
+	var b strings.Builder
+	b.WriteString(`\* ---- data races ----
+
+\* Access(g): the shared memory goroutine g is about to read or write.
+NoAccess == [w |-> FALSE, hdr |-> FALSE, glob |-> "", id |-> <<>>, path |-> <<>>]
+`)
+	if len(rows) == 0 {
+		b.WriteString("Access(g) == NoAccess\n")
+	} else {
+		b.WriteString("Access(g) ==\n    CASE " + strings.Join(rows, "\n      [] ") + "\n      [] OTHER -> NoAccess\n")
+	}
+	b.WriteString(`IsPrefix(p, q) == Len(p) <= Len(q) /\ SubSeq(q, 1, Len(p)) = p
+\* Two accesses race when they touch the same memory and one is a write.
+\* Reading a slice's length (hdr) does not touch its elements.
+Races(a, b) ==
+    /\ a.glob = b.glob /\ a.id = b.id
+    /\ (a.glob # "" \/ a.id # <<>>)
+    /\ (a.w \/ b.w)
+    /\ IF a.hdr THEN IsPrefix(b.path, a.path)
+       ELSE IF b.hdr THEN IsPrefix(a.path, b.path)
+       ELSE IsPrefix(a.path, b.path) \/ IsPrefix(b.path, a.path)
+\* Both goroutines could take their step now, so nothing orders the two.
+NoDataRace ==
+    \A g, h \in DOMAIN routines : g # h => ~Races(Access(g), Access(h))
+`)
+	return b.String()
+}
+
 // ---- module ----
 
 const prelude = `Nil == [id |-> <<>>, path |-> <<>>]
@@ -789,6 +850,9 @@ Spec == Init /\ [][Next]_vars
 
 NoPanic == \A g \in DOMAIN routines : Top(g).pc # "panic"
 `)
+	if p.Race {
+		b.WriteString("\n" + em.accessTable())
+	}
 	if p.API && len(p.Invariants) > 0 {
 		b.WriteString("\n\\* Invariants are checked between calls, not in the middle of one.\nQuiescent == \\A g \\in DOMAIN routines : Len(g) = 1 => Len(Stack(g)) = 1\n")
 	}
@@ -824,6 +888,9 @@ func wrap(items []string, width int, pad string) string {
 func (em *emitter) config() string {
 	var b strings.Builder
 	b.WriteString("INIT Init\nNEXT Next\nINVARIANT NoPanic\n")
+	if em.p.Race {
+		b.WriteString("INVARIANT NoDataRace\n")
+	}
 	for _, inv := range em.p.Invariants {
 		b.WriteString("INVARIANT Inv_" + inv.Name + "\n")
 	}

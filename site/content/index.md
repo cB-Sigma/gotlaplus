@@ -7,7 +7,7 @@ order: 0
 Plain Go programs in [`examples/check`](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/check), each in a broken and a fixed version.
 
 <ul class="bugs">
-<li><b>counter</b> <small>panic: lost update</small><p>Two goroutines read a counter, then both write it.</p></li>
+<li><b>counter</b> <small>data race on count</small><p>Two goroutines read a counter, then both write it.</p></li>
 <li><b>philosophers</b> <small>deadlock</small><p>Everyone picks up the left fork first.</p></li>
 <li><b>boundedqueue</b> <small>deadlock</small><p>A blocking queue calls <code>Signal</code> where it needs <code>Broadcast</code>.</p></li>
 <li><b>twophase</b> <small>invariant: Atomic is false</small><p>A participant in a two-phase commit times out and aborts on its own.</p></li>
@@ -29,6 +29,6 @@ Plain Go programs in [`examples/check`](https://github.com/cB-Sigma/gotlaplus/tr
 
 gotlaplus is a project by Abhinav Gautam.
 
-Under the hood, gotlaplus turns each Go statement into a TLA+ action and lets [TLC](https://github.com/tlaplus/tlaplus) explore every reachable state. A second, built-in search walks the same actions without Java, and the two must agree. CI holds them to that on 32 programs.
+Under the hood, gotlaplus turns each Go statement into a TLA+ action and lets [TLC](https://github.com/tlaplus/tlaplus) explore every reachable state. A second, built-in search walks the same actions without Java, and the two must agree. CI holds them to that on 38 programs.
 
 Inspired by [TLA-ts](https://tla-ts.com).

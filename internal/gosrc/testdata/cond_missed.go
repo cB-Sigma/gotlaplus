@@ -1,4 +1,4 @@
-// want: deadlock
+// want: data race on ready
 package main
 
 import "sync"

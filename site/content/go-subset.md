@@ -55,9 +55,14 @@ A statement that reads or writes memory another goroutine can reach, or that use
 
 A read and a write of shared memory are always separate steps. `count++` on a shared `count` is a read followed by a write, and another goroutine can run in between. That is how lost updates are found.
 
+## Data races
+
+In every state gotlaplus looks at what each goroutine will do next. If two of them are about to touch the same memory and at least one is a write, that is reported as a data race: both steps could happen now, so nothing orders them.
+
+"The same memory" is a variable, a struct field or an array or slice element. Two goroutines writing different fields of one struct, or different elements of one slice, do not race. Reading a slice's length does not race with writing one of its elements.
+
 ## What is not modelled
 
-- **Data races as such.** Two goroutines touching the same variable without a lock are explored in every order, but that alone is not reported. It is reported when it leads to a panic, a deadlock or a broken rule.
 - **Time.** There is no clock. A timeout can fire at any moment and a sleep takes no time.
 - **Program exit.** Goroutines keep running after `main` returns, so that one stuck for ever can be reported as a leak.
 - **Weak memory.** Every read sees the latest write.

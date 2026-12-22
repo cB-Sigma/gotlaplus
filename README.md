@@ -41,35 +41,28 @@ func main() {
 
 ```
 $ gotlaplus check counter.go
-panic: lost update
+data race on count: g1 writes at counter.go:14 while g2 reads at counter.go:13
+  g1 is about to run counter.go:14  count = v + 1
+  g2 is about to run counter.go:13  v := count
 
     1  main  counter.go:8   var wg sync.WaitGroup
     2  main  counter.go:9   for i := 0; i < 2; i++ {
     3  main  counter.go:10  wg.Add(1)
-    4  main  counter.go:11  go func() {           // start g1
+    4  main  counter.go:11  go func() {  // start g1
     5  main  counter.go:9   for i := 0; i < 2; i++ {
     6  g1    counter.go:12  defer wg.Done()
     7  main  counter.go:10  wg.Add(1)
-    8  main  counter.go:11  go func() {           // start g2
+    8  main  counter.go:11  go func() {  // start g2
     9  main  counter.go:9   for i := 0; i < 2; i++ {
    10  g2    counter.go:12  defer wg.Done()
    11  g1    counter.go:13  v := count
-   12  g2    counter.go:13  v := count
-   13  g1    counter.go:14  count = v + 1
-   14  g1    counter.go:15  }
-   15  g1    counter.go:12  wg.Done()
-   16  g2    counter.go:14  count = v + 1
-   17  g2    counter.go:15  }
-   18  g2    counter.go:12  wg.Done()
-   19  main  counter.go:17  wg.Wait()
-   20  main  counter.go:18  if count != 2 {
-   21  main  counter.go:19  panic("lost update")  // panic: lost update
 
 Wrote counter.tla and counter.cfg.
-TLC found a violation of NoPanic after 32 steps of the TLA+ model. The built-in search agrees.
+TLC found a violation of NoDataRace after 14 steps of the TLA+ model. The built-in search agrees.
 ```
 
-Rows 11 and 12: both goroutines read 0 before either writes.
+After row 11, `g1` has read `count` and is about to write it, and `g2` is about
+to read it. Nothing orders the two, so one update can be lost.
 
 It also wrote `counter.tla`, which you can read and keep. Each Go statement is
 one TLA+ action with its source line above it:
@@ -126,9 +119,9 @@ run.
   several (`-callers 2`).
 - **Rules**: an exported `func() bool` must be true in every state.
 
-A violation is a panic (yours or a runtime one such as an index out of range
-or a send on a closed channel), a deadlock, a goroutine that can never finish,
-or a rule that is false.
+A violation is a data race, a panic (yours or a runtime one such as an index
+out of range or a send on a closed channel), a deadlock, a goroutine that can
+never finish, or a rule that is false.
 
 ## What Go it understands
 
@@ -158,7 +151,7 @@ or package, in a broken and a fixed version.
 
 | Example | Bug | gotlaplus check says |
 | --- | --- | --- |
-| [`counter`](examples/check/counter) | Two goroutines read a counter, then both write it | `panic: lost update` |
+| [`counter`](examples/check/counter) | Two goroutines read a counter, then both write it | `data race on count` |
 | [`philosophers`](examples/check/philosophers) | Everyone takes the left fork first | `deadlock` |
 | [`boundedqueue`](examples/check/boundedqueue) | A blocking queue calls `Signal` where it needs `Broadcast` | `deadlock` |
 | [`twophase`](examples/check/twophase) | A participant times out and aborts alone | `invariant: Atomic is false` |
@@ -196,14 +189,12 @@ not a proof for other sizes or for the parts of Go the translator simplifies:
   nothing.
 - Goroutines keep running after `main` returns, so that one stuck for ever is
   reported.
-- A data race is only reported when it leads to a panic, a deadlock or a
-  broken rule. There is no race detector yet.
 - It checks that nothing bad happens. It does not check that something good
   eventually does, apart from noticing a deadlock.
 - The number of states grows quickly. A few goroutines with a handful of steps
   each take seconds; much more can take minutes or not finish.
 
-The translator is new. What backs it: 32 Go programs that TLC and the built-in
+The translator is new. What backs it: 38 Go programs that TLC and the built-in
 search must agree on (verdict, shortest counterexample, state count), and a
 test that damages the generated TLA+ in six ways and requires each to be
 noticed. If it gives you a wrong answer, please open an issue with the file.

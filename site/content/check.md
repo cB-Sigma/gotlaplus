@@ -50,35 +50,27 @@ func main() {
 
 ```
 $ gotlaplus check counter.go
-panic: lost update
+data race on count: g1 writes at counter.go:14 while g2 reads at counter.go:13
+  g1 is about to run counter.go:14  count = v + 1
+  g2 is about to run counter.go:13  v := count
 
     1  main  counter.go:8   var wg sync.WaitGroup
     2  main  counter.go:9   for i := 0; i < 2; i++ {
     3  main  counter.go:10  wg.Add(1)
-    4  main  counter.go:11  go func() {           // start g1
+    4  main  counter.go:11  go func() {  // start g1
     5  main  counter.go:9   for i := 0; i < 2; i++ {
     6  g1    counter.go:12  defer wg.Done()
     7  main  counter.go:10  wg.Add(1)
-    8  main  counter.go:11  go func() {           // start g2
+    8  main  counter.go:11  go func() {  // start g2
     9  main  counter.go:9   for i := 0; i < 2; i++ {
    10  g2    counter.go:12  defer wg.Done()
    11  g1    counter.go:13  v := count
-   12  g2    counter.go:13  v := count
-   13  g1    counter.go:14  count = v + 1
-   14  g1    counter.go:15  }
-   15  g1    counter.go:12  wg.Done()
-   16  g2    counter.go:14  count = v + 1
-   17  g2    counter.go:15  }
-   18  g2    counter.go:12  wg.Done()
-   19  main  counter.go:17  wg.Wait()
-   20  main  counter.go:18  if count != 2 {
-   21  main  counter.go:19  panic("lost update")  // panic: lost update
 
 Wrote counter.tla and counter.cfg.
-TLC found a violation of NoPanic after 32 steps of the TLA+ model. The built-in search agrees.
+TLC found a violation of NoDataRace after 14 steps of the TLA+ model. The built-in search agrees.
 ```
 
-Each row is one goroutine running one line. Rows 11 and 12 are the bug: `g1` and `g2` both read 0 before either writes.
+Each row is one goroutine running one line. After row 11, `g1` has read `count` and is about to write it, while `g2` is about to read it. Both can go next and nothing orders them: that is a data race, and it is how an update gets lost.
 
 The exit status is 1 when there is a violation, 0 when there is none, and 2 when the file could not be checked.
 
@@ -148,6 +140,7 @@ A rule must be a single `return` of an expression over package-level variables. 
 
 ## What counts as a violation
 
+- A **data race**: two goroutines are about to touch the same variable, at least one of them writing, and either could go first. No lock, channel or `WaitGroup` orders them. Turn this off with `-race=false`.
 - A **panic**: your own `panic(...)`, or one Go would raise, such as an index out of range, a nil pointer dereference, a send on a closed channel or unlocking an unlocked mutex.
 - A **deadlock**: `main` has not finished and no goroutine can move.
 - A **goroutine leak**: `main` has returned and some goroutine can never finish.
@@ -164,6 +157,7 @@ A rule must be a single `return` of an expression over package-level variables. 
 | `-o dir` | Where to write the `.tla` and `.cfg` files. |
 | `-tlc-jar path` | The `tla2tools.jar` to use. |
 | `-download-tlc` | Fetch the TLA+ tools if no jar is found. |
+| `-race=false` | Do not report data races. |
 | `-max-states n` | Stop the built-in search after `n` states. A search that stops early is reported as not finished, never as a pass. |
 
 ## When TLC and the built-in search disagree

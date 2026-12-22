@@ -18,6 +18,7 @@ type Options struct {
 	Callers int      // API mode: goroutines calling the actions (default 1)
 	Ints    []int    // values an int parameter of an action can take
 	Strings []string // values a string parameter of an action can take
+	NoRace  bool     // do not report data races
 }
 
 // Unsupported is the error for Go the translator does not handle.
@@ -89,7 +90,7 @@ func Translate(files []string, opts Options) (prog *Program, err error) {
 	}()
 	base := strings.TrimSuffix(filepath.Base(files[0]), ".go")
 	l.prog = &Program{Name: moduleName(base), File: files[0], Funcs: map[string]*Func{}, Heap: map[string]Value{},
-		Labels: map[string]*Instr{}, Callers: opts.Callers}
+		Labels: map[string]*Instr{}, Callers: opts.Callers, Race: !opts.NoRace}
 	l.run(parsed)
 	return l.prog, nil
 }
@@ -1322,6 +1323,14 @@ func (b *fb) builtin(name string, e *ast.CallExpr) []Expr {
 	case "len":
 		if _, isChan := b.l.info.Types[e.Args[0]].Type.Underlying().(*types.Chan); isChan {
 			b.l.fail(e, "len of a channel")
+		}
+		if _, isSlice := b.l.info.Types[e.Args[0]].Type.Underlying().(*types.Slice); isSlice && b.addressable(e.Args[0]) && !b.inv {
+			if l := b.loc(e.Args[0]); l.shared() {
+				// Reading the length does not touch the elements.
+				hdr := *l
+				hdr.Header = true
+				return []Expr{Len{b.load(&hdr, Seq{})}}
+			}
 		}
 		return []Expr{Len{b.expr(e.Args[0])}}
 	case "append":
