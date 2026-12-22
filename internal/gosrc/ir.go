@@ -236,6 +236,8 @@ type (
 		Args   []Expr
 		Kinds  []byte // per argument: i, s or b; nil for a panic-only message
 	}
+	// StrLit is a string constant. A Go string is a sequence of bytes.
+	StrLit struct{ S string }
 	// Cond is C ? A : B.
 	Cond struct{ C, A, B Expr }
 	// Read is a direct read of shared memory, allowed in invariants only.
@@ -337,6 +339,7 @@ type SelCase struct {
 type Alt struct {
 	Fn   string
 	Args []Value
+	Show string // how a trace prints the call
 }
 
 // Guard is a condition that must hold for the instruction to run; when it
@@ -688,4 +691,43 @@ func ratValue(n, d int) Rec {
 		panic(runtimeError("a floating-point value outgrew the exact fractions gotlaplus uses"))
 	}
 	return Rec{Keys: ratKeys, Vals: []Value{n, d}}
+}
+
+// strSeq is a Go string as the model holds it: a sequence of bytes.
+func strSeq(s string) Seq {
+	out := make(Seq, len(s))
+	for i := 0; i < len(s); i++ {
+		out[i] = int(s[i])
+	}
+	return out
+}
+
+// seqStr turns a sequence of bytes back into a Go string, for display.
+func seqStr(v Value) (string, bool) {
+	s, ok := v.(Seq)
+	if !ok {
+		return "", false
+	}
+	out := make([]byte, len(s))
+	for i, e := range s {
+		n, isInt := e.(int)
+		if !isInt || n < 0 || n > 255 {
+			return "", false
+		}
+		out[i] = byte(n)
+	}
+	return string(out), true
+}
+
+// digits is the decimal form of n as a string value.
+func digits(n int) Seq { return strSeq(strconv.Itoa(n)) }
+
+// seqLess orders two sequences of integers, as Go orders strings.
+func seqLess(a, b Seq) bool {
+	for i := 0; i < len(a) && i < len(b); i++ {
+		if x, y := a[i].(int), b[i].(int); x != y {
+			return x < y
+		}
+	}
+	return len(a) < len(b)
 }

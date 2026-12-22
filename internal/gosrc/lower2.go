@@ -396,7 +396,7 @@ func (l *lowerer) dispatcher(iface types.Type, method string, at ast.Node) strin
 		d.emit(&Instr{Op: OpRet, Args: results})
 		d.fn.Instrs[br].Else = d.here()
 	}
-	d.emit(&Instr{Op: OpPanic, X: Const{Rec{Keys: ifaceKeys, Vals: []Value{"string", "method call on an interface holding a type gotlaplus did not expect"}}}})
+	d.emit(&Instr{Op: OpPanic, X: Const{Rec{Keys: ifaceKeys, Vals: []Value{"string", strSeq("method call on an interface holding a type gotlaplus did not expect")}}}})
 	d.finish(nil)
 	return name
 }
@@ -405,8 +405,8 @@ func (l *lowerer) dispatcher(iface types.Type, method string, at ast.Node) strin
 func (b *fb) errorText(err Expr, t types.Type, at ast.Node) Expr {
 	x := b.temp(nilIface())
 	b.emit(&Instr{Op: OpAssign, Dst: x, X: err})
-	text := b.temp("")
-	b.emit(&Instr{Op: OpAssign, Dst: text, X: Const{"<nil>"}})
+	text := b.temp(Seq{})
+	b.emit(&Instr{Op: OpAssign, Dst: text, X: StrLit{"<nil>"}})
 	br := b.emit(&Instr{Op: OpIf, X: Bin{"!=", Field{Local{x}, "type"}, Const{""}}})
 	b.invoke(Local{x}, t, "Error", nil, []string{text}, at)
 	b.fn.Instrs[br].Else = b.here()

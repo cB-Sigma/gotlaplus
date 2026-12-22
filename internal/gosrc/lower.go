@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"go/types"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -99,6 +100,17 @@ func moduleName(s string) string {
 
 func (l *lowerer) fail(n ast.Node, format string, args ...any) {
 	panic(&Unsupported{Pos: l.fset.Position(n.Pos()), What: fmt.Sprintf(format, args...)})
+}
+
+// note records something the user should know about how the program was
+// modelled.
+func (l *lowerer) note(text string) {
+	for _, n := range l.prog.Notes {
+		if n == text {
+			return
+		}
+	}
+	l.prog.Notes = append(l.prog.Notes, text)
 }
 
 // qualified is a package-level name as the program knows it: bare in the
@@ -234,6 +246,7 @@ func (l *lowerer) run() {
 
 func (l *lowerer) alternatives(fd *ast.FuncDecl, sig *types.Signature) []Alt {
 	combos := [][]Value{nil}
+	shown := map[string]string{}
 	for i := 0; i < sig.Params().Len(); i++ {
 		var domain []Value
 		switch t := sig.Params().At(i).Type().Underlying().(type) {
@@ -247,7 +260,9 @@ func (l *lowerer) alternatives(fd *ast.FuncDecl, sig *types.Signature) []Alt {
 				domain = []Value{false, true}
 			case t.Info()&types.IsString != 0:
 				for _, s := range l.opts.Strings {
-					domain = append(domain, s)
+					v := strSeq(s)
+					shown[keyOf(v)] = strconv.Quote(s)
+					domain = append(domain, v)
 				}
 			}
 		}
@@ -265,7 +280,14 @@ func (l *lowerer) alternatives(fd *ast.FuncDecl, sig *types.Signature) []Alt {
 	}
 	var alts []Alt
 	for _, c := range combos {
-		alts = append(alts, Alt{Fn: fd.Name.Name, Args: c})
+		parts := make([]string, len(c))
+		for i, v := range c {
+			parts[i] = fmt.Sprint(v)
+			if text, ok := shown[keyOf(v)]; ok {
+				parts[i] = text
+			}
+		}
+		alts = append(alts, Alt{Fn: fd.Name.Name, Args: c, Show: fd.Name.Name + "(" + strings.Join(parts, ", ") + ")"})
 	}
 	return alts
 }
@@ -440,7 +462,7 @@ func (l *lowerer) rootVar(e ast.Expr) *types.Var {
 		return l.rootVar(e.X)
 	case *ast.IndexExpr:
 		switch l.info.Types[e.X].Type.Underlying().(type) {
-		case *types.Array, *types.Slice:
+		case *types.Array, *types.Slice, *types.Basic:
 			return l.rootVar(e.X)
 		}
 	}
@@ -558,7 +580,7 @@ func (l *lowerer) zero(at ast.Node, t types.Type) Value {
 		case u.Info()&types.IsBoolean != 0:
 			return false
 		case u.Info()&types.IsString != 0:
-			return ""
+			return Seq{} // a string is a sequence of bytes
 		case u.Info()&types.IsFloat != 0:
 			return ratValue(0, 1)
 		}
@@ -978,7 +1000,7 @@ func (b *fb) loc(e ast.Expr) *Loc {
 		return b.fieldLoc(e.X, sel.Index())
 	case *ast.IndexExpr:
 		switch u := b.typeOf(e.X).Underlying().(type) {
-		case *types.Array, *types.Slice:
+		case *types.Array, *types.Slice, *types.Basic:
 		case *types.Map:
 			m := b.expr(e.X)
 			return &Loc{Kind: LPtr, Ptr: m, Map: true, Path: []PathElem{{Key: b.expr(e.Index), Zero: b.zero(e, u.Elem())}}}
@@ -1176,6 +1198,9 @@ func (b *fb) zeroOf(e ast.Expr) Value { return b.zero(e, b.typeOf(e)) }
 
 func (b *fb) expr(e ast.Expr) Expr {
 	if v, ok := b.constValue(e); ok {
+		if text, isString := v.(string); isString {
+			return StrLit{text}
+		}
 		return Const{v}
 	}
 	switch e := e.(type) {
@@ -1214,9 +1239,6 @@ func (b *fb) expr(e ast.Expr) Expr {
 	case *ast.TypeAssertExpr:
 		return b.assertExpr(e)
 	case *ast.IndexExpr:
-		if _, isStr := b.typeOf(e.X).Underlying().(*types.Basic); isStr {
-			b.l.fail(e, "indexing a string")
-		}
 		if _, isMap := b.typeOf(e.X).Underlying().(*types.Map); isMap || b.addressable(e.X) {
 			return b.load(b.loc(e), b.zeroOf(e))
 		}
@@ -1383,7 +1405,7 @@ func (b *fb) arith(op string, x, y Expr, t types.Type, at ast.Node) Expr {
 		case "+":
 			return Bin{"++", x, y}
 		case "<", "<=", ">", ">=":
-			b.l.fail(at, "ordering strings with %s (TLC cannot compare strings)", op)
+			return Bin{"s" + op, x, y}
 		}
 	}
 	switch op {
@@ -1508,6 +1530,22 @@ func (b *fb) call(e *ast.CallExpr, want int) []Expr {
 		}
 		if types.IsInterface(target) {
 			return []Expr{b.exprTo(e.Args[0], target)}
+		}
+		isText := func(t types.Type) bool {
+			if basic, ok := t.(*types.Basic); ok {
+				return basic.Info()&types.IsString != 0
+			}
+			if sl, ok := t.(*types.Slice); ok {
+				elem, ok := sl.Elem().Underlying().(*types.Basic)
+				return ok && (elem.Kind() == types.Byte || elem.Kind() == types.Rune)
+			}
+			return false
+		}
+		if isText(from) && isText(to) {
+			return []Expr{b.expr(e.Args[0])} // string, []byte and []rune are all byte sequences here
+		}
+		if ok1 && ok2 && fb.Info()&types.IsInteger != 0 && tb.Info()&types.IsString != 0 {
+			return []Expr{MkSeq{[]Expr{b.expr(e.Args[0])}}}
 		}
 		if types.Identical(from, to) {
 			return []Expr{b.expr(e.Args[0])}
@@ -2431,8 +2469,13 @@ func (b *fb) rangeStmt(s *ast.RangeStmt, label string) {
 		b.emit(&Instr{Op: OpAssign, Dst: limit, X: b.expr(s.X)})
 		n = Local{limit}
 	} else {
-		switch t.(type) {
+		switch u := t.(type) {
 		case *types.Slice, *types.Array:
+		case *types.Basic:
+			if u.Info()&types.IsString == 0 {
+				b.l.fail(s, "range over a %s", b.typeOf(s.X))
+			}
+			b.l.note("range over a string visits its bytes, which is the same as Go for ASCII text")
 		default:
 			b.l.fail(s, "range over a %s", b.typeOf(s.X))
 		}

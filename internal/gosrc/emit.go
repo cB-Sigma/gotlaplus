@@ -38,7 +38,7 @@ var reserved = map[string]bool{"heap": true, "chans": true, "routines": true, "v
 	"NewId": true, "Call": true, "Spawn": true, "Panic": true, "Before": true, "Init": true, "Next": true, "Run": true, "Return": true,
 	"NewFrame": true, "Internal": true, "NoPanic": true, "Receives": true, "Sends": true, "Deliver": true, "GoDiv": true, "GoMod": true,
 	"Quiescent": true, "Access": true, "Races": true, "NoAccess": true, "IsPrefix": true, "NoDataRace": true, "f": true, "g": true, "h": true, "c": true, "cur": true, "Len": true, "Head": true, "Tail": true, "Append": true,
-	"SubSeq": true, "Seq": true, "Gcd": true, "Rat": true, "RatAdd": true, "RatSub": true, "RatMul": true, "RatDiv": true, "RatLess": true, "sign": true, "div": true, "n": true, "NoValue": true, "Recoverers": true, "CanRecover": true, "EmptyMap": true, "MapHas": true, "MapGet": true, "MapLen": true, "MapKeys": true, "MapPut": true, "MapDel": true, "k": true, "j": true, "zero": true, "q": true, "i": true, "d": true, "s": true, "v": true, "a": true, "b": true, "p": true, "x": true, "hp": true,
+	"SubSeq": true, "Seq": true, "Digits": true, "SeqLess": true, "Gcd": true, "Rat": true, "RatAdd": true, "RatSub": true, "RatMul": true, "RatDiv": true, "RatLess": true, "sign": true, "div": true, "n": true, "NoValue": true, "Recoverers": true, "CanRecover": true, "EmptyMap": true, "MapHas": true, "MapGet": true, "MapLen": true, "MapKeys": true, "MapPut": true, "MapDel": true, "k": true, "j": true, "zero": true, "q": true, "i": true, "d": true, "s": true, "v": true, "a": true, "b": true, "p": true, "x": true, "hp": true,
 	"path": true, "fn": true, "args": true, "label": true, "callee": true, "c1": true, "c2": true, "c3": true, "c4": true, "c5": true, "c6": true,
 	"c7": true, "c8": true, "c9": true, "Spec": true, "Me": true, "Int": true, "Nat": true, "TRUE": true, "FALSE": true, "BOOLEAN": true, "STRING": true, "Cardinality": true}
 
@@ -97,6 +97,16 @@ func tlaID(id string) string {
 
 func tlaString(s string) string {
 	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\t", `\t`).Replace(s) + `"`
+}
+
+// tlaStr is a Go string constant: its bytes, with the text in a comment.
+func tlaStr(s string) string {
+	parts := make([]string, len(s))
+	for i := 0; i < len(s); i++ {
+		parts[i] = strconv.Itoa(int(s[i]))
+	}
+	text := strings.NewReplacer("*)", "* )", "(*", "( *", "\n", " ", "\r", " ").Replace(s)
+	return "<<" + strings.Join(parts, ", ") + ">> (* " + strconv.Quote(text) + " *)"
 }
 
 func tlaValue(v Value) string {
@@ -231,6 +241,8 @@ func (em *emitter) x(e Expr, fr string) string {
 	switch e := e.(type) {
 	case Const:
 		return tlaValue(e.V)
+	case StrLit:
+		return tlaStr(e.S)
 	case Local:
 		return fr + "." + e.Name
 	case Bin:
@@ -252,6 +264,14 @@ func (em *emitter) x(e Expr, fr string) string {
 			return "RatLess(" + b + ", " + a + ")"
 		case "f>=":
 			return "~RatLess(" + a + ", " + b + ")"
+		case "s<":
+			return "SeqLess(" + a + ", " + b + ")"
+		case "s<=":
+			return "~SeqLess(" + b + ", " + a + ")"
+		case "s>":
+			return "SeqLess(" + b + ", " + a + ")"
+		case "s>=":
+			return "~SeqLess(" + a + ", " + b + ")"
 		case "/":
 			return "GoDiv(" + a + ", " + b + ")"
 		case "%":
@@ -322,18 +342,18 @@ func (em *emitter) x(e Expr, fr string) string {
 		n := 0
 		for _, p := range pieces {
 			if p.verb == 0 {
-				parts = append(parts, tlaString(p.text))
+				parts = append(parts, tlaStr(p.text))
 				continue
 			}
 			a := em.x(e.Args[n], fr)
 			switch e.Kinds[n] {
 			case 'i':
-				parts = append(parts, "ToString("+a+")")
+				parts = append(parts, "Digits("+a+")")
 			case 'b':
-				parts = append(parts, "(IF "+a+" THEN \"true\" ELSE \"false\")")
+				parts = append(parts, "(IF "+a+" THEN "+tlaStr("true")+" ELSE "+tlaStr("false")+")")
 			default:
 				if p.verb == 'q' {
-					parts = append(parts, "\"\\\"\"", a, "\"\\\"\"")
+					parts = append(parts, "<<34>>", a, "<<34>>")
 				} else {
 					parts = append(parts, a)
 				}
@@ -341,7 +361,7 @@ func (em *emitter) x(e Expr, fr string) string {
 			n++
 		}
 		if len(parts) == 0 {
-			return "\"\""
+			return "<<>>"
 		}
 		return "(" + strings.Join(parts, " \\o ") + ")"
 	case Cond:
@@ -807,6 +827,20 @@ RatSub(a, b) == Rat(a.n * b.d - b.n * a.d, a.d * b.d)
 RatMul(a, b) == Rat(a.n * b.n, a.d * b.d)
 RatDiv(a, b) == Rat(a.n * b.d, a.d * b.n)
 RatLess(a, b) == a.n * b.d < b.n * a.d
+
+\* A Go string is the sequence of its bytes. Digits(n) is n written in
+\* decimal, and SeqLess orders two strings as Go does.
+RECURSIVE Digits(_)
+Digits(n) ==
+    IF n < 0 THEN <<45>> \o Digits(0 - n)
+    ELSE IF n < 10 THEN <<48 + n>>
+    ELSE Digits(n \div 10) \o <<48 + (n % 10)>>
+RECURSIVE SeqLess(_, _)
+SeqLess(a, b) ==
+    IF b = <<>> THEN FALSE
+    ELSE IF a = <<>> THEN TRUE
+    ELSE IF a[1] # b[1] THEN a[1] < b[1]
+    ELSE SeqLess(Tail(a), Tail(b))
 
 \* A pointer is the id of a heap object plus the path to the pointee inside it.
 RECURSIVE Get(_, _), Put(_, _, _)

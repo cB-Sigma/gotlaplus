@@ -222,6 +222,8 @@ func (e env) eval(x Expr) Value {
 	switch x := x.(type) {
 	case Const:
 		return x.V
+	case StrLit:
+		return strSeq(x.S)
 	case Local:
 		v, ok := e.f.locals[x.Name]
 		if !ok {
@@ -239,7 +241,15 @@ func (e env) eval(x Expr) Value {
 		case "!=":
 			return !valuesEqual(e.eval(x.X), e.eval(x.Y))
 		case "++":
-			return e.eval(x.X).(string) + e.eval(x.Y).(string)
+			return append(append(Seq(nil), e.eval(x.X).(Seq)...), e.eval(x.Y).(Seq)...)
+		case "s<":
+			return seqLess(e.eval(x.X).(Seq), e.eval(x.Y).(Seq))
+		case "s<=":
+			return !seqLess(e.eval(x.Y).(Seq), e.eval(x.X).(Seq))
+		case "s>":
+			return seqLess(e.eval(x.Y).(Seq), e.eval(x.X).(Seq))
+		case "s>=":
+			return !seqLess(e.eval(x.X).(Seq), e.eval(x.Y).(Seq))
 		}
 		a, b := e.eval(x.X), e.eval(x.Y)
 		if strings.HasPrefix(x.Op, "f") {
@@ -357,36 +367,41 @@ func (e env) eval(x Expr) Value {
 		return Ptr{ID: p.ID, Path: append(append([]any(nil), p.Path...), e.path(x.Path)...)}
 	case Sprintf:
 		if x.Kinds == nil {
+			// Only a panic message is built this way; it is shown, never
+			// compared.
 			args := make([]any, len(x.Args))
 			for i, a := range x.Args {
-				args[i] = e.eval(a)
+				args[i] = showValue(e.eval(a))
 			}
 			return fmt.Sprintf(x.Format, args...)
 		}
 		pieces, _ := formatPieces(x.Format)
-		var out strings.Builder
+		var out Seq
 		n := 0
 		for _, p := range pieces {
 			if p.verb == 0 {
-				out.WriteString(p.text)
+				out = append(out, strSeq(p.text)...)
 				continue
 			}
 			v := e.eval(x.Args[n])
 			n++
 			switch v := v.(type) {
 			case int:
-				out.WriteString(fmt.Sprint(v))
+				out = append(out, digits(v)...)
 			case bool:
-				out.WriteString(fmt.Sprint(v))
-			case string:
+				out = append(out, strSeq(fmt.Sprint(v))...)
+			case Seq:
 				if p.verb == 'q' {
-					out.WriteString(`"` + v + `"`)
+					out = append(append(append(out, int('"')), v...), int('"'))
 				} else {
-					out.WriteString(v)
+					out = append(out, v...)
 				}
 			}
 		}
-		return out.String()
+		if out == nil {
+			out = Seq{}
+		}
+		return out
 	case Cond:
 		if e.eval(x.C).(bool) {
 			return e.eval(x.A)
@@ -1150,6 +1165,9 @@ func altString(a Alt) string {
 	for i, v := range a.Args {
 		args[i] = fmt.Sprintf("%#v", v)
 	}
+	if a.Show != "" {
+		return a.Show
+	}
 	return a.Fn + "(" + strings.Join(args, ", ") + ")"
 }
 
@@ -1305,9 +1323,28 @@ func panicText(v Value) string {
 		case "":
 			return "nil"
 		case "string", "runtime.Error":
-			return fmt.Sprint(r.Vals[1])
+			return fmt.Sprint(showValue(r.Vals[1]))
 		}
-		return fmt.Sprintf("%v (%v)", r.Vals[1], r.Vals[0])
+		return fmt.Sprintf("%v (%v)", showValue(r.Vals[1]), r.Vals[0])
 	}
 	return fmt.Sprint(v)
+}
+
+// showValue is a value as a message should print it: a string that the
+// model holds as bytes is shown as text.
+func showValue(v Value) any {
+	if s, ok := v.(Seq); ok && len(s) > 0 {
+		if text, isText := seqStr(v); isText {
+			printable := true
+			for i := 0; i < len(text); i++ {
+				if text[i] < 9 || text[i] > 126 {
+					printable = false
+				}
+			}
+			if printable {
+				return text
+			}
+		}
+	}
+	return v
 }
