@@ -19,7 +19,7 @@ Plain Go programs in [`examples/check`](https://github.com/cB-Sigma/gotlaplus/tr
 | Page | Covers |
 | --- | --- |
 | [Check a Go file](check/) | Install, one run, its violation and the fix |
-| [What Go it understands](go-subset/) | The supported subset and what is refused |
+| [What Go it understands](go-subset/) | What is translated, and what cannot be |
 | [With a coding agent](agents/) | The prompt and what to ask for |
 | [What a pass means](limits/) | What is checked and what isn't |
 | [The Go library](getting-started/) | Writing a model by hand as a Go test |
@@ -29,6 +29,6 @@ Plain Go programs in [`examples/check`](https://github.com/cB-Sigma/gotlaplus/tr
 
 gotlaplus is a project by Abhinav Gautam.
 
-Under the hood, gotlaplus turns each Go statement into a TLA+ action and lets [TLC](https://github.com/tlaplus/tlaplus) explore every reachable state. A second, built-in search walks the same actions without Java, and the two must agree. CI holds them to that on 43 programs.
+Under the hood, gotlaplus turns each Go statement into a TLA+ action and lets [TLC](https://github.com/tlaplus/tlaplus) explore every reachable state. A second, built-in search walks the same actions without Java, and the two must agree. CI holds them to that on 59 programs.
 
 Inspired by [TLA-ts](https://tla-ts.com).

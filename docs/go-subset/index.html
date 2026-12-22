@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>What Go it understands · gotlaplus</title>
-<meta name="description" content="The subset of Go that gotlaplus check translates, how each part is modelled, and what it refuses.">
+<meta name="description" content="The Go that gotlaplus check translates, how each part is modelled, and what it refuses.">
 <link rel="stylesheet" href="../style.css">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c2410c'/%3E%3Cpath d='M9 22V10h14M16 10v12' stroke='%23fff' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
 </head>
@@ -57,9 +57,9 @@
   </aside>
   <main class="doc">
     <h1>What Go it understands</h1>
-    <p class="lede">The subset of Go that gotlaplus check translates, how each part is modelled, and what it refuses.</p>
-    <p><code>gotlaplus check</code> translates a subset of Go. When it meets something outside the subset it stops with the file and line and checks nothing:</p>
-<pre><code>handler.go:9:6: cannot translate the type error
+    <p class="lede">The Go that gotlaplus check translates, how each part is modelled, and what it refuses.</p>
+    <p><code>gotlaplus check</code> translates most of the Go language. When it meets something it cannot translate it stops with the file and line and checks nothing:</p>
+<pre><code>report.go:6:6: cannot translate the call to strings.Split
 </code></pre>
 <p>It never skips a construct silently.</p>
 <h2 id="understood">Understood</h2>
@@ -77,35 +77,51 @@
 </tr>
 <tr>
 <td><code>bool</code>, <code>string</code></td>
-<td>As in Go. Strings can be compared and concatenated, not indexed.</td>
+<td>As in Go. Strings can be compared for equality and concatenated, not indexed or ordered.</td>
+</tr>
+<tr>
+<td><code>float32</code>, <code>float64</code></td>
+<td>Exact fractions. See <a href="#floats">floats</a>.</td>
 </tr>
 <tr>
 <td>Structs, arrays</td>
-<td>Values, copied on assignment.</td>
+<td>Values, copied on assignment. Embedded structs, pointers and interfaces promote their fields and methods.</td>
 </tr>
 <tr>
 <td>Slices</td>
 <td>Values. <code>append</code>, <code>len</code>, indexing and <code>s[a:b]</code> work, but two slices never share a backing array.</td>
 </tr>
 <tr>
-<td>Maps with integer, string or boolean keys</td>
-<td>References, as in Go. Reads, writes, <code>v, ok := m[k]</code>, <code>delete</code>, <code>len</code>, literals and <code>make</code> work. Writing to a nil map is a panic. <code>range</code> tries every order of the keys present when the loop starts.</td>
+<td>Maps</td>
+<td>References, as in Go. Keys can be integers, strings, booleans, and structs and arrays of those. Writing to a nil map is a panic. <code>range</code> tries every order of the keys present when the loop starts.</td>
 </tr>
 <tr>
 <td>Pointers, <code>&amp;x</code>, <code>new</code>, <code>&amp;T{...}</code></td>
 <td>Pointers into a heap. A nil dereference is a panic.</td>
 </tr>
 <tr>
-<td>Functions, methods, multiple results, named results</td>
+<td>Functions, methods, variadic functions, multiple and named results</td>
 <td>Calls with a stack, as in Go.</td>
 </tr>
 <tr>
-<td><code>defer</code></td>
-<td>Runs when the function returns, last one first.</td>
+<td>Function values, closures, method values</td>
+<td>A closure shares the variables it captures. Calling a nil function is a panic.</td>
+</tr>
+<tr>
+<td><code>defer</code>, <code>panic</code>, <code>recover</code></td>
+<td>Deferred calls run last one first and can change named results. A recovered function returns normally.</td>
+</tr>
+<tr>
+<td>Interfaces, <code>error</code>, <code>any</code>, type assertions, type switches</td>
+<td>An interface value carries its dynamic type. A method call on a nil interface is a panic.</td>
+</tr>
+<tr>
+<td>Generic functions and types</td>
+<td>Each use is translated as its own copy with the type arguments filled in.</td>
 </tr>
 <tr>
 <td><code>go f(x)</code>, <code>go func() { ... }()</code></td>
-<td>A new goroutine. A closure shares the variables it captures.</td>
+<td>A new goroutine.</td>
 </tr>
 <tr>
 <td>Loop variables</td>
@@ -132,12 +148,24 @@
 <td><code>Signal</code> wakes any one waiter. A negative counter is a panic.</td>
 </tr>
 <tr>
-<td><code>if</code>, <code>for</code>, <code>range</code> over an integer, slice, array or channel, <code>switch</code>, labelled <code>break</code> and <code>continue</code></td>
-<td>As in Go.</td>
+<td><code>sync/atomic</code></td>
+<td>The functions on <code>int32</code> and <code>int64</code>, and <code>atomic.Int32</code>, <code>Int64</code>, <code>Bool</code> and <code>Value</code>.</td>
 </tr>
 <tr>
-<td><code>panic(&quot;...&quot;)</code>, <code>panic(fmt.Sprintf(...))</code></td>
-<td>A violation.</td>
+<td><code>context</code></td>
+<td><code>Background</code>, <code>TODO</code>, <code>WithCancel</code>, <code>WithTimeout</code>, <code>WithValue</code>, <code>Done</code>, <code>Err</code>, <code>Value</code>. A deadline can pass at any moment.</td>
+</tr>
+<tr>
+<td><code>errors</code></td>
+<td><code>New</code>, <code>Is</code>, <code>Unwrap</code>. Errors compare by identity, as in Go.</td>
+</tr>
+<tr>
+<td><code>fmt.Sprintf</code>, <code>fmt.Errorf</code>, <code>strconv.Itoa</code></td>
+<td>The verbs <code>%d %s %v %t %q %w</code> on integers, strings, booleans and errors.</td>
+</tr>
+<tr>
+<td><code>if</code>, <code>for</code>, <code>range</code>, <code>switch</code>, labelled <code>break</code> and <code>continue</code></td>
+<td>As in Go.</td>
 </tr>
 <tr>
 <td><code>math/rand.Intn(n)</code></td>
@@ -147,31 +175,43 @@
 <td><code>fmt.Println</code> and friends, <code>log.Print*</code>, <code>time.Sleep</code></td>
 <td>Ignored.</td>
 </tr>
+<tr>
+<td>Other packages of your module</td>
+<td>Followed and translated like the file you gave.</td>
+</tr>
 </tbody>
 </table>
-<h2 id="refused">Refused</h2>
+<h2 id="cannot-be-translated">Cannot be translated</h2>
 <ul>
-<li>Maps whose keys are not integers, strings or booleans.</li>
-<li>Interfaces, including <code>error</code>, and type switches.</li>
-<li>Function values, and closures other than <code>go func() { ... }()</code>, <code>defer func() { ... }()</code> and the argument of <code>sync.Once.Do</code>.</li>
-<li>Floating-point numbers.</li>
-<li>Generics.</li>
-<li><code>recover</code>, <code>goto</code>, <code>fallthrough</code>.</li>
-<li><code>context</code>, <code>sync/atomic</code>, <code>sync.Map</code>, <code>sync.Pool</code>, timers and tickers.</li>
-<li>Calls into any package other than the ones listed above.</li>
-<li>Embedded struct fields.</li>
+<li><strong>The outside world</strong>: the network, files, databases, the operating system, the real clock. TLC checks a program by revisiting its states, and a real request cannot be taken back. Replace the call with a small function that can succeed or fail, for example with <code>rand.Intn(2)</code>.</li>
+<li><strong>cgo, <code>unsafe</code>, reflection and assembly.</strong></li>
+<li><strong>Floating point as the hardware does it</strong>, and the <code>math</code> package.</li>
+<li><strong>Integer overflow.</strong> TLC also stops if a number outgrows 32 bits.</li>
 </ul>
-<p>If your code uses one of these, the options today are to write a small file that keeps the goroutines, locks and channels and leaves the rest out, or to write the model with the <a href="../getting-started/">Go library</a>, which runs real Go and has none of these limits.</p>
+<h2 id="not-translated-yet">Not translated yet</h2>
+<ul>
+<li>The rest of the standard library: <code>strings</code>, <code>sort</code>, <code>bytes</code>, <code>time</code> beyond timeouts, and so on.</li>
+<li><code>errors.As</code> and <code>errors.Join</code>.</li>
+<li><code>goto</code>, <code>fallthrough</code>, and labels on statements other than loops.</li>
+<li>Map keys that hold pointers or interfaces.</li>
+<li>A value of a generic type stored in an interface that has methods.</li>
+<li>Ordering strings with <code>&lt;</code>, and indexing a string.</li>
+</ul>
+<p>If your code uses one of these, keep the goroutines, locks and channels and replace the call with a few lines of your own, or write the model with the <a href="../getting-started/">Go library</a>, which runs real Go.</p>
 <h2 id="which-steps-can-interleave">Which steps can interleave</h2>
 <p>A statement that reads or writes memory another goroutine can reach, or that uses a lock, a <code>WaitGroup</code>, a <code>Once</code>, a <code>Cond</code> or a channel, is a point where another goroutine can run. Everything else, such as arithmetic on local variables, runs straight through.</p>
 <p>A read and a write of shared memory are always separate steps. <code>count++</code> on a shared <code>count</code> is a read followed by a write, and another goroutine can run in between. That is how lost updates are found.</p>
 <h2 id="data-races">Data races</h2>
 <p>In every state gotlaplus looks at what each goroutine will do next. If two of them are about to touch the same memory and at least one is a write, that is reported as a data race: both steps could happen now, so nothing orders them.</p>
-<p>&quot;The same memory&quot; is a variable, a struct field, an array or slice element, or a whole map: Go maps are not safe for concurrent use even on different keys. Two goroutines writing different fields of one struct, or different elements of one slice, do not race. Reading a slice's length does not race with writing one of its elements.</p>
-<h2 id="what-is-not-modelled">What is not modelled</h2>
+<p>&quot;The same memory&quot; is a variable, a struct field, an array or slice element, or a whole map: Go maps are not safe for concurrent use even on different keys. Two goroutines writing different fields of one struct, or different elements of one slice, do not race. Reading a slice's length does not race with writing one of its elements. Mixing a <code>sync/atomic</code> operation with a plain read or write of the same variable is a race.</p>
+<h2 id="floats">Floats</h2>
+<p>TLA+ has only integers, so a <code>float64</code> is an exact fraction kept in lowest terms. Arithmetic and comparisons are exact: <code>0.1 + 0.2 == 0.3</code> is true here and false on real hardware. There is no rounding, no infinity and no NaN, and dividing by zero is reported as a panic. A check that depends on rounding error will not see it.</p>
+<h2 id="what-is-modelled-differently-from-go">What is modelled differently from Go</h2>
 <ul>
-<li><strong>Time.</strong> There is no clock. A timeout can fire at any moment and a sleep takes no time.</li>
+<li><strong>Time.</strong> There is no clock. A timeout or a deadline can fire at any moment and a sleep takes no time.</li>
 <li><strong>Program exit.</strong> Goroutines keep running after <code>main</code> returns, so that one stuck for ever can be reported as a leak.</li>
+<li><strong><code>recover</code>.</strong> It stops a panic when called from any function a deferred call runs, not only from the deferred function itself.</li>
+<li><strong><code>sync/atomic</code>.</strong> Each operation is a short critical section, which gives the same results as the real lock-free one and more steps.</li>
 <li><strong>Weak memory.</strong> Every read sees the latest write.</li>
 </ul>
 

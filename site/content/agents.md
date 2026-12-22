@@ -16,7 +16,7 @@ Read https://cb-sigma.github.io/gotlaplus/llms.txt, then use gotlaplus to formal
 
 1. Install the command: `go install github.com/cB-Sigma/gotlaplus/cmd/gotlaplus@latest`.
 2. Pick one piece of the project where goroutines share something: a queue, a cache, a shutdown path.
-3. Run `gotlaplus check` on it. If the file uses Go that gotlaplus [refuses](../go-subset/), copy the piece into a small file that keeps the goroutines, locks and channels and drops the rest. Say in a comment which file and function it came from.
+3. Run `gotlaplus check` on it. If it calls something gotlaplus [cannot translate](../go-subset/), such as the network or a database, replace that call with a small function that can succeed or fail, in a copy of the file. Say in a comment which file and function it came from.
 4. Add a rule, an exported `func() bool`, for anything that must always be true.
 5. Show the violation exactly as printed, with the rows of the trace.
 6. Apply the fix to the small file, run the check again and show that it passes, before touching the real code.

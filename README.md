@@ -125,24 +125,52 @@ never finish, or a rule that is false.
 
 ## What Go it understands
 
-A subset. Anything outside it is refused with the file and line, and nothing
-is checked:
+Most of the language:
+
+- `int`, `bool`, `string`, floats, structs (with embedding), arrays, slices,
+  maps, pointers
+- functions, methods, closures, function values, variadic functions,
+  multiple and named results, `defer`, `panic` and `recover`
+- interfaces, including `error` and `any`, type assertions and type switches
+- generic functions and types
+- `go`, channels, `select`, `close`, `range`
+- `sync.Mutex`, `RWMutex`, `WaitGroup`, `Once` and `Cond`, `sync/atomic`,
+  `context`, `errors`, `fmt.Sprintf` and `fmt.Errorf`
+- the other packages of your own module
+
+Anything it cannot translate is refused with the file and line, and nothing is
+checked. It never skips a construct silently:
 
 ```
-handler.go:9:6: cannot translate the type error
+report.go:6:6: cannot translate the call to strings.Split
 ```
-
-| Understood | Not yet |
-| --- | --- |
-| `int`, `bool`, `string`, structs, arrays, slices, maps, pointers | interfaces (including `error`), floats, generics |
-| functions, methods, multiple results, `defer` | function values, closures other than `go func(){}()` and `defer func(){}()`, `recover` |
-| `go`, channels, `select`, `close`, `range` over a channel | `context`, `sync/atomic`, timers other than `<-time.After(...)` in a `select` |
-| `sync.Mutex`, `RWMutex`, `WaitGroup`, `Once`, `Cond` | `sync.Map`, `sync.Pool`, other packages |
-| `if`, `for`, `range`, `switch`, labelled `break` and `continue` | `goto`, `fallthrough` |
-| `math/rand.Intn(n)` as "any of 0..n-1" | reflection, `unsafe`, cgo |
 
 [The full list](https://cb-sigma.github.io/gotlaplus/go-subset/) says how each
 construct is modelled.
+
+## What cannot be translated
+
+Some things have no meaning TLC could check, and gotlaplus will always refuse
+them or need you to put a stand-in in their place:
+
+- **The outside world**: the network, files, databases, the operating system,
+  the real clock. TLC checks a program by revisiting its states, and a real
+  request cannot be taken back. Replace the call with a small function that
+  can succeed or fail, for example with `rand.Intn(2)`.
+- **cgo, `unsafe`, reflection and assembly.**
+- **Floating point as the hardware does it.** TLA+ has only integers, so a
+  float is an exact fraction here: no rounding error, no infinity, no NaN.
+  `0.1 + 0.2 == 0.3` is true. The `math` package is refused.
+- **Integer overflow.** Integers are mathematical integers, and TLC stops if
+  one outgrows 32 bits.
+- **Whole programs.** TLC visits every state. A few goroutines with a few
+  steps each take seconds; a real service has far too many states, so you
+  check one piece at a time.
+
+Not translated yet, though they could be: the rest of the standard library
+(`strings`, `sort`, `time` beyond timeouts, and so on), `goto`, labelled
+statements other than loops, map keys that hold pointers or interfaces, and a
+value of a generic type stored in an interface that has methods.
 
 ## Examples
 
@@ -164,8 +192,8 @@ down to the number of states.
 
 gotlaplus started as a Go library, and it is still here. You write the model
 as a Go test with `tla.Mutex`, `tla.NewChan` and `tla.Go` in place of the real
-ones, and `go test` explores it. It handles Go the translator cannot, because
-the model is running Go code, at the price of writing the model by hand.
+ones, and `go test` explores it. The model is running Go code, so it can call
+any library, at the price of writing the model by hand.
 
 ```sh
 go get github.com/cB-Sigma/gotlaplus
@@ -181,22 +209,22 @@ and passes after. They are not yet plain Go files for `gotlaplus check`.
 
 A pass means TLC visited every state the program can reach, with the
 arguments and the number of callers you gave, and none broke a rule. It is
-not a proof for other sizes or for the parts of Go the translator simplifies:
+not a proof for other sizes, and it is about the program as gotlaplus models
+it:
 
-- Integers do not overflow.
 - Slices are values. Two slices never share a backing array.
-- Map keys must be integers, strings or booleans. `range` over a map tries
-  every order of the keys that were present when the loop started.
-- `<-time.After(...)` in a `select` can fire at any moment. `time.Sleep` does
-  nothing.
+- `range` over a map tries every order of the keys that were present when the
+  loop started.
+- `<-time.After(...)` in a `select`, and a `context` deadline, can fire at any
+  moment. `time.Sleep` does nothing.
+- `recover` stops a panic from any function a deferred call runs, not only
+  from the deferred function itself.
 - Goroutines keep running after `main` returns, so that one stuck for ever is
   reported.
 - It checks that nothing bad happens. It does not check that something good
   eventually does, apart from noticing a deadlock.
-- The number of states grows quickly. A few goroutines with a handful of steps
-  each take seconds; much more can take minutes or not finish.
 
-The translator is new. What backs it: 43 Go programs that TLC and the built-in
+The translator is new. What backs it: 59 Go programs that TLC and the built-in
 search must agree on (verdict, shortest counterexample, state count), and a
 test that damages the generated TLA+ in six ways and requires each to be
 noticed. If it gives you a wrong answer, please open an issue with the file.

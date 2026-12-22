@@ -66,7 +66,7 @@
 <ol>
 <li>Install the command: <code>go install github.com/cB-Sigma/gotlaplus/cmd/gotlaplus@latest</code>.</li>
 <li>Pick one piece of the project where goroutines share something: a queue, a cache, a shutdown path.</li>
-<li>Run <code>gotlaplus check</code> on it. If the file uses Go that gotlaplus <a href="../go-subset/">refuses</a>, copy the piece into a small file that keeps the goroutines, locks and channels and drops the rest. Say in a comment which file and function it came from.</li>
+<li>Run <code>gotlaplus check</code> on it. If it calls something gotlaplus <a href="../go-subset/">cannot translate</a>, such as the network or a database, replace that call with a small function that can succeed or fail, in a copy of the file. Say in a comment which file and function it came from.</li>
 <li>Add a rule, an exported <code>func() bool</code>, for anything that must always be true.</li>
 <li>Show the violation exactly as printed, with the rows of the trace.</li>
 <li>Apply the fix to the small file, run the check again and show that it passes, before touching the real code.</li>

@@ -1,13 +1,13 @@
 title: What Go it understands
 nav: What Go it understands
-summary: The subset of Go that gotlaplus check translates, how each part is modelled, and what it refuses.
+summary: The Go that gotlaplus check translates, how each part is modelled, and what it refuses.
 section: Check Go code
 order: 2
 ---
-`gotlaplus check` translates a subset of Go. When it meets something outside the subset it stops with the file and line and checks nothing:
+`gotlaplus check` translates most of the Go language. When it meets something it cannot translate it stops with the file and line and checks nothing:
 
 ```
-handler.go:9:6: cannot translate the type error
+report.go:6:6: cannot translate the call to strings.Split
 ```
 
 It never skips a construct silently.
@@ -17,38 +17,50 @@ It never skips a construct silently.
 | Go | How it is modelled |
 | --- | --- |
 | `int` and the sized integer types | Mathematical integers. They do not overflow. |
-| `bool`, `string` | As in Go. Strings can be compared and concatenated, not indexed. |
-| Structs, arrays | Values, copied on assignment. |
+| `bool`, `string` | As in Go. Strings can be compared for equality and concatenated, not indexed or ordered. |
+| `float32`, `float64` | Exact fractions. See [floats](#floats). |
+| Structs, arrays | Values, copied on assignment. Embedded structs, pointers and interfaces promote their fields and methods. |
 | Slices | Values. `append`, `len`, indexing and `s[a:b]` work, but two slices never share a backing array. |
-| Maps with integer, string or boolean keys | References, as in Go. Reads, writes, `v, ok := m[k]`, `delete`, `len`, literals and `make` work. Writing to a nil map is a panic. `range` tries every order of the keys present when the loop starts. |
+| Maps | References, as in Go. Keys can be integers, strings, booleans, and structs and arrays of those. Writing to a nil map is a panic. `range` tries every order of the keys present when the loop starts. |
 | Pointers, `&x`, `new`, `&T{...}` | Pointers into a heap. A nil dereference is a panic. |
-| Functions, methods, multiple results, named results | Calls with a stack, as in Go. |
-| `defer` | Runs when the function returns, last one first. |
-| `go f(x)`, `go func() { ... }()` | A new goroutine. A closure shares the variables it captures. |
+| Functions, methods, variadic functions, multiple and named results | Calls with a stack, as in Go. |
+| Function values, closures, method values | A closure shares the variables it captures. Calling a nil function is a panic. |
+| `defer`, `panic`, `recover` | Deferred calls run last one first and can change named results. A recovered function returns normally. |
+| Interfaces, `error`, `any`, type assertions, type switches | An interface value carries its dynamic type. A method call on a nil interface is a panic. |
+| Generic functions and types | Each use is translated as its own copy with the type arguments filled in. |
+| `go f(x)`, `go func() { ... }()` | A new goroutine. |
 | Loop variables | One per iteration, as Go 1.22 specifies. |
 | Channels, `make(chan T, n)`, send, receive, `close`, `range` | Buffered and unbuffered. Send on a closed channel and closing twice are panics. |
 | `select`, with or without `default` | Any ready case can be taken. |
 | `<-time.After(d)` as a `select` case | A timeout that can fire at any moment. |
 | `sync.Mutex`, `sync.RWMutex` | A waiting writer blocks new readers, as in Go. |
 | `sync.WaitGroup`, `sync.Once`, `sync.Cond` | `Signal` wakes any one waiter. A negative counter is a panic. |
-| `if`, `for`, `range` over an integer, slice, array or channel, `switch`, labelled `break` and `continue` | As in Go. |
-| `panic("...")`, `panic(fmt.Sprintf(...))` | A violation. |
+| `sync/atomic` | The functions on `int32` and `int64`, and `atomic.Int32`, `Int64`, `Bool` and `Value`. |
+| `context` | `Background`, `TODO`, `WithCancel`, `WithTimeout`, `WithValue`, `Done`, `Err`, `Value`. A deadline can pass at any moment. |
+| `errors` | `New`, `Is`, `Unwrap`. Errors compare by identity, as in Go. |
+| `fmt.Sprintf`, `fmt.Errorf`, `strconv.Itoa` | The verbs `%d %s %v %t %q %w` on integers, strings, booleans and errors. |
+| `if`, `for`, `range`, `switch`, labelled `break` and `continue` | As in Go. |
 | `math/rand.Intn(n)` | Any of `0` to `n-1`: every value is tried. |
 | `fmt.Println` and friends, `log.Print*`, `time.Sleep` | Ignored. |
+| Other packages of your module | Followed and translated like the file you gave. |
 
-## Refused
+## Cannot be translated
 
-- Maps whose keys are not integers, strings or booleans.
-- Interfaces, including `error`, and type switches.
-- Function values, and closures other than `go func() { ... }()`, `defer func() { ... }()` and the argument of `sync.Once.Do`.
-- Floating-point numbers.
-- Generics.
-- `recover`, `goto`, `fallthrough`.
-- `context`, `sync/atomic`, `sync.Map`, `sync.Pool`, timers and tickers.
-- Calls into any package other than the ones listed above.
-- Embedded struct fields.
+- **The outside world**: the network, files, databases, the operating system, the real clock. TLC checks a program by revisiting its states, and a real request cannot be taken back. Replace the call with a small function that can succeed or fail, for example with `rand.Intn(2)`.
+- **cgo, `unsafe`, reflection and assembly.**
+- **Floating point as the hardware does it**, and the `math` package.
+- **Integer overflow.** TLC also stops if a number outgrows 32 bits.
 
-If your code uses one of these, the options today are to write a small file that keeps the goroutines, locks and channels and leaves the rest out, or to write the model with the [Go library](../getting-started/), which runs real Go and has none of these limits.
+## Not translated yet
+
+- The rest of the standard library: `strings`, `sort`, `bytes`, `time` beyond timeouts, and so on.
+- `errors.As` and `errors.Join`.
+- `goto`, `fallthrough`, and labels on statements other than loops.
+- Map keys that hold pointers or interfaces.
+- A value of a generic type stored in an interface that has methods.
+- Ordering strings with `<`, and indexing a string.
+
+If your code uses one of these, keep the goroutines, locks and channels and replace the call with a few lines of your own, or write the model with the [Go library](../getting-started/), which runs real Go.
 
 ## Which steps can interleave
 
@@ -60,10 +72,16 @@ A read and a write of shared memory are always separate steps. `count++` on a sh
 
 In every state gotlaplus looks at what each goroutine will do next. If two of them are about to touch the same memory and at least one is a write, that is reported as a data race: both steps could happen now, so nothing orders them.
 
-"The same memory" is a variable, a struct field, an array or slice element, or a whole map: Go maps are not safe for concurrent use even on different keys. Two goroutines writing different fields of one struct, or different elements of one slice, do not race. Reading a slice's length does not race with writing one of its elements.
+"The same memory" is a variable, a struct field, an array or slice element, or a whole map: Go maps are not safe for concurrent use even on different keys. Two goroutines writing different fields of one struct, or different elements of one slice, do not race. Reading a slice's length does not race with writing one of its elements. Mixing a `sync/atomic` operation with a plain read or write of the same variable is a race.
 
-## What is not modelled
+## Floats
 
-- **Time.** There is no clock. A timeout can fire at any moment and a sleep takes no time.
+TLA+ has only integers, so a `float64` is an exact fraction kept in lowest terms. Arithmetic and comparisons are exact: `0.1 + 0.2 == 0.3` is true here and false on real hardware. There is no rounding, no infinity and no NaN, and dividing by zero is reported as a panic. A check that depends on rounding error will not see it.
+
+## What is modelled differently from Go
+
+- **Time.** There is no clock. A timeout or a deadline can fire at any moment and a sleep takes no time.
 - **Program exit.** Goroutines keep running after `main` returns, so that one stuck for ever can be reported as a leak.
+- **`recover`.** It stops a panic when called from any function a deferred call runs, not only from the deferred function itself.
+- **`sync/atomic`.** Each operation is a short critical section, which gives the same results as the real lock-free one and more steps.
 - **Weak memory.** Every read sees the latest write.
