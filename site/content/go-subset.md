@@ -21,7 +21,7 @@ It never skips a construct silently.
 | `string` | The sequence of its bytes: indexing, slicing, `<`, and conversion to and from `[]byte` work. `range` visits bytes, which matches Go for ASCII text. |
 | `float32`, `float64` | Exact fractions. See [floats](#floats). |
 | Structs, arrays | Values, copied on assignment. Embedded structs, pointers and interfaces promote their fields and methods. |
-| Slices | Values. `append`, `len`, indexing and `s[a:b]` work, but two slices never share a backing array. A function that writes into a slice parameter is refused, because the caller would not see the change. |
+| Slices | Views onto a shared array, as in Go: a slice of a slice, or a slice passed to a function, sees the same elements. `append` writes into the array when there is room and makes a new one, with twice the capacity, when there is not. `copy`, `cap`, `make([]T, n, c)` and `s[a:b:c]` work. |
 | Maps | References, as in Go. Keys can be integers, strings, booleans, and structs and arrays of those. Writing to a nil map is a panic. `range` tries every order of the keys present when the loop starts. |
 | Pointers, `&x`, `new`, `&T{...}` | Pointers into a heap. A nil dereference is a panic. |
 | Functions, methods, variadic functions, multiple and named results | Calls with a stack, as in Go. |
@@ -42,7 +42,7 @@ It never skips a construct silently.
 | `fmt.Sprintf`, `fmt.Errorf` | The verbs `%d %s %v %t %q %w` on integers, strings, booleans and errors. |
 | `strings` | `Contains`, `Index`, `HasPrefix`, `HasSuffix`, `Split`, `Join`, `Fields`, `Trim*`, `Replace`, `ToUpper`, `ToLower`, `Repeat`, `Count`, `Compare`, `EqualFold`, `Builder`. |
 | `strconv` | `Itoa`, `Atoi`, `FormatBool`, `ParseBool`, `Quote`. A parse error is `strconv.ErrSyntax`. |
-| `sort`, `slices` | `sort.Ints`, `sort.Strings`, `slices.Sort`, `SortFunc`, `Reverse`, `Contains`, `Index`, `Equal`, `Max`, `Min`, `IsSorted`. |
+| `sort`, `slices` | `sort.Ints`, `sort.Strings`, `sort.Sort`, `sort.Stable`, `slices.Sort`, `SortFunc`, `Reverse`, `Contains`, `Index`, `Equal`, `Max`, `Min`, `IsSorted`. |
 | `if`, `for`, `range`, `switch`, labelled `break` and `continue` | As in Go. |
 | `math/rand.Intn(n)` | Any of `0` to `n-1`: every value is tried. |
 | `fmt.Println` and friends, `log.Print*`, `time.Sleep` | Ignored. |
@@ -57,8 +57,7 @@ It never skips a construct silently.
 
 ## Not translated yet
 
-- The rest of the standard library: `bytes`, `time` beyond timeouts, `sort.Slice` and `sort.Sort` (use `slices.SortFunc`), and so on.
-- A function that writes into a slice it was passed. Return the slice and assign it in the caller.
+- The rest of the standard library: `bytes`, `time` beyond timeouts, `sort.Slice` (use `slices.SortFunc`), and so on.
 - `errors.As` and `errors.Join`.
 - `goto`, `fallthrough`, and labels on statements other than loops.
 - Map keys that hold pointers or interfaces.
@@ -76,7 +75,7 @@ A read and a write of shared memory are always separate steps. `count++` on a sh
 
 In every state gotlaplus looks at what each goroutine will do next. If two of them are about to touch the same memory and at least one is a write, that is reported as a data race: both steps could happen now, so nothing orders them.
 
-"The same memory" is a variable, a struct field, an array or slice element, or a whole map: Go maps are not safe for concurrent use even on different keys. Two goroutines writing different fields of one struct, or different elements of one slice, do not race. Reading a slice's length does not race with writing one of its elements. Mixing a `sync/atomic` operation with a plain read or write of the same variable is a race.
+"The same memory" is a variable, a struct field, an array element, an element of the array a slice points into, or a whole map: Go maps are not safe for concurrent use even on different keys. Two goroutines writing different fields of one struct, or different elements of one slice, do not race. Two slices of one array race if they reach the same element. Mixing a `sync/atomic` operation with a plain read or write of the same variable is a race.
 
 ## Floats
 
@@ -88,4 +87,6 @@ TLA+ has only integers, so a `float64` is an exact fraction kept in lowest terms
 - **Program exit.** Goroutines keep running after `main` returns, so that one stuck for ever can be reported as a leak.
 - **`recover`.** It stops a panic when called from any function a deferred call runs, not only from the deferred function itself.
 - **`sync/atomic`.** Each operation is a short critical section, which gives the same results as the real lock-free one and more steps.
+- **Slice growth.** When `append` runs out of room the new array has twice the capacity. Go's growth depends on the element size, so code that relies on the exact capacity after an append can behave differently.
+- **Garbage.** Arrays and other heap objects are never freed. A package checked by calling its functions for ever can therefore keep reaching new states; limit it with `-calls`.
 - **Weak memory.** Every read sees the latest write.

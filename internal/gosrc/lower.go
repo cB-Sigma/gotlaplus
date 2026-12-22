@@ -16,6 +16,7 @@ type Options struct {
 	Callers int      // API mode: goroutines calling the actions (default 1)
 	Ints    []int    // values an int parameter of an action can take
 	Strings []string // values a string parameter of an action can take
+	Calls   int      // API mode: how many calls each caller makes; 0 for no limit
 	NoRace  bool     // do not report data races
 }
 
@@ -231,11 +232,23 @@ func (l *lowerer) run() {
 		if len(alts) == 0 {
 			l.fail(l.units[len(l.units)-1].files[0].Name, "this package: it has no func main and no exported functions to call")
 		}
-		f := &Func{Name: "$caller"}
+		f := &Func{Name: "$caller", Exit: -1}
 		f.Instrs = []*Instr{{Op: OpPick, Alts: alts, Next: 0, Else: -1, Label: "caller", Desc: "call any exported function"}}
+		if l.opts.Calls > 0 {
+			// Each caller stops after a fixed number of calls.
+			f.Locals = []LocalVar{{Name: "calls", Zero: 0}}
+			f.Instrs = []*Instr{
+				{Op: OpIf, X: Bin{"<", Local{"calls"}, Const{l.opts.Calls}}, Next: 1, Else: 3, Label: "caller_more"},
+				{Op: OpAssign, Dst: "calls", X: Bin{"+", Local{"calls"}, Const{1}}, Next: 2, Else: -1, Label: "caller_count"},
+				{Op: OpPick, Alts: alts, Next: 0, Else: -1, Label: "caller", Desc: "call any exported function"},
+				{Op: OpRet, Next: 4, Else: -1, Label: "caller_done"},
+			}
+		}
 		l.prog.Funcs[f.Name] = f
 		l.prog.Order = append(l.prog.Order, f.Name)
-		l.prog.Labels["caller"] = f.Instrs[0]
+		for _, in := range f.Instrs {
+			l.prog.Labels[in.Label] = in
+		}
 	}
 	for len(l.pending) > 0 {
 		name := l.pending[0]
@@ -422,6 +435,10 @@ func (l *lowerer) findEscapes(file *ast.File) {
 			if n.Op == token.AND {
 				mark(n.X)
 			}
+		case *ast.SliceExpr:
+			if _, isArray := l.info.Types[n.X].Type.Underlying().(*types.Array); isArray {
+				mark(n.X) // the slice points into the array
+			}
 		case *ast.GoStmt:
 			if r := syncRecv(n.Call); r != nil {
 				mark(r)
@@ -467,7 +484,7 @@ func (l *lowerer) rootVar(e ast.Expr) *types.Var {
 		return l.rootVar(e.X)
 	case *ast.IndexExpr:
 		switch l.info.Types[e.X].Type.Underlying().(type) {
-		case *types.Array, *types.Slice, *types.Basic:
+		case *types.Array, *types.Basic:
 			return l.rootVar(e.X)
 		}
 	}
@@ -599,7 +616,7 @@ func (l *lowerer) zero(at ast.Node, t types.Type) Value {
 	case *types.Pointer:
 		return Ptr{}
 	case *types.Slice:
-		return Seq{}
+		return nilSlice()
 	case *types.Array:
 		s := make(Seq, u.Len())
 		for i := range s {
@@ -1014,7 +1031,9 @@ func (b *fb) loc(e ast.Expr) *Loc {
 		return b.fieldLoc(e.X, sel.Index())
 	case *ast.IndexExpr:
 		switch u := b.typeOf(e.X).Underlying().(type) {
-		case *types.Array, *types.Slice, *types.Basic:
+		case *types.Array, *types.Basic:
+		case *types.Slice:
+			return b.elemLoc(b.held(b.expr(e.X)), b.expr(e.Index))
 		case *types.Map:
 			m := b.expr(e.X)
 			return &Loc{Kind: LPtr, Ptr: m, Map: true, Path: []PathElem{{Key: b.expr(e.Index), Zero: b.zero(e, u.Elem())}}}
@@ -1112,10 +1131,6 @@ func (b *fb) store(l *Loc, v Expr) {
 		b.emit(&Instr{Op: OpAssign, Dst: l.Name, X: v})
 		return
 	}
-	if l.Kind == LLocal && b.sliceParams[l.Name] && l.Path[0].Index != nil && !strings.HasPrefix(b.cur.Filename, "gotlaplus/") {
-		panic(&Unsupported{Pos: b.cur, What: "writing to an element of the slice parameter " + l.Name +
-			": Go would change the caller's slice too, and gotlaplus copies slices. Return the slice and assign it in the caller"})
-	}
 	b.emit(&Instr{Op: OpStore, Loc: l, X: v})
 }
 
@@ -1125,7 +1140,7 @@ func (b *fb) boundsChecks(l *Loc) {
 		return
 	}
 	for i, p := range l.Path {
-		if p.Index == nil {
+		if p.Index == nil || p.Raw {
 			continue
 		}
 		prefix := &Loc{Kind: l.Kind, Name: l.Name, Ptr: l.Ptr, Path: l.Path[:i]}
@@ -1257,7 +1272,7 @@ func (b *fb) expr(e ast.Expr) Expr {
 	case *ast.TypeAssertExpr:
 		return b.assertExpr(e)
 	case *ast.IndexExpr:
-		if _, isMap := b.typeOf(e.X).Underlying().(*types.Map); isMap || b.addressable(e.X) {
+		if _, isMap := b.typeOf(e.X).Underlying().(*types.Map); isMap || isSlice(b.typeOf(e.X)) || b.addressable(e.X) {
 			return b.load(b.loc(e), b.zeroOf(e))
 		}
 		x, i := b.expr(e.X), b.expr(e.Index)
@@ -1297,26 +1312,7 @@ func (b *fb) expr(e ast.Expr) Expr {
 	case *ast.CompositeLit:
 		return b.composite(e)
 	case *ast.SliceExpr:
-		if e.Slice3 {
-			b.l.fail(e, "a three-index slice")
-		}
-		x := b.expr(e.X)
-		var lo, hi Expr
-		if e.Low != nil {
-			lo = b.expr(e.Low)
-		}
-		if e.High != nil {
-			hi = b.expr(e.High)
-		}
-		var l, h Expr = Const{0}, Len{x}
-		if lo != nil {
-			l = lo
-		}
-		if hi != nil {
-			h = hi
-		}
-		b.checks = append(b.checks, Guard{Cond: Bin{"&&", Bin{"&&", Bin{">=", l, Const{0}}, Bin{"<=", l, h}}, Bin{"<=", h, Len{x}}}, Msg: "slice bounds out of range"})
-		return Slice{x, lo, hi}
+		return b.sliceExpr(e)
 	case *ast.FuncLit:
 		name, captured := b.closure(e)
 		return MkRec{Keys: funcKeys, Vals: []Expr{Const{name}, MkSeq{captured}}}
@@ -1345,7 +1341,7 @@ func (b *fb) addressable(e ast.Expr) bool {
 		}
 		return b.addressable(e.X)
 	case *ast.IndexExpr:
-		return b.addressable(e.X)
+		return isSlice(b.typeOf(e.X)) || b.addressable(e.X)
 	case *ast.StarExpr:
 		return true
 	}
@@ -1382,6 +1378,10 @@ func (b *fb) binary(e *ast.BinaryExpr) Expr {
 	}
 	var x, y Expr
 	switch {
+	case isNil(e.X) && isSlice(b.typeOf(e.Y)):
+		x, y = Field{b.expr(e.Y), "arr"}, Const{Ptr{}} // a nil slice has no array
+	case isNil(e.Y) && isSlice(b.typeOf(e.X)):
+		x, y = Field{b.expr(e.X), "arr"}, Const{Ptr{}}
 	case isNil(e.X):
 		y = b.expr(e.Y)
 		x = Const{b.zeroOf(e.Y)}
@@ -1496,8 +1496,10 @@ func (b *fb) compositeOf(e *ast.CompositeLit, t types.Type) Expr {
 			for int64(len(elems)) < arr.Len() {
 				elems = append(elems, Const{b.zero(e, arr.Elem())})
 			}
+			return MkSeq{elems}
 		}
-		return MkSeq{elems}
+		n := Const{len(elems)}
+		return b.newSlice(MkSeq{elems}, n, n)
 	}
 	b.l.fail(e, "a literal of type %s", types.TypeString(t, types.RelativeTo(b.l.pkg)))
 	return nil
@@ -1560,7 +1562,18 @@ func (b *fb) call(e *ast.CallExpr, want int) []Expr {
 			return false
 		}
 		if isText(from) && isText(to) {
-			return []Expr{b.expr(e.Args[0])} // string, []byte and []rune are all byte sequences here
+			// A string is a value and a []byte is a view onto an array, so
+			// converting between them copies the bytes.
+			x := b.expr(e.Args[0])
+			_, fromSlice := from.(*types.Slice)
+			_, toSlice := to.(*types.Slice)
+			if fromSlice {
+				x = b.contents(b.held(x))
+			}
+			if toSlice {
+				x = b.newSlice(x, Len{x}, Len{x})
+			}
+			return []Expr{x}
 		}
 		if ok1 && ok2 && fb.Info()&types.IsInteger != 0 && tb.Info()&types.IsString != 0 {
 			return []Expr{MkSeq{[]Expr{b.expr(e.Args[0])}}}
@@ -1734,7 +1747,7 @@ func (b *fb) inPlace(e *ast.CallExpr, fn *types.Func, want int) []Expr {
 	if inst := b.l.instances[name]; inst != nil {
 		sig = substType(helper.Type(), inst.env).(*types.Signature)
 	}
-	out := b.temp(Seq{})
+	out := b.temp(nilSlice())
 	b.emit(&Instr{Op: OpCall, Fn: name, Args: b.callArgs(e, sig)})
 	b.emit(&Instr{Op: OpResults, Rets: []string{out}})
 	b.store(target, Local{out})
@@ -1778,26 +1791,19 @@ func (b *fb) builtin(name string, e *ast.CallExpr) []Expr {
 		if _, isMap := b.typeOf(e.Args[0]).Underlying().(*types.Map); isMap {
 			return []Expr{b.load(&Loc{Kind: LPtr, Ptr: b.expr(e.Args[0]), Map: true, Path: []PathElem{{Pseudo: "len"}}}, 0)}
 		}
-		if _, isSlice := b.typeOf(e.Args[0]).Underlying().(*types.Slice); isSlice && b.addressable(e.Args[0]) && !b.inv {
-			if l := b.loc(e.Args[0]); l.shared() {
-				// Reading the length does not touch the elements.
-				hdr := *l
-				hdr.Header = true
-				return []Expr{Len{b.load(&hdr, Seq{})}}
-			}
+		if isSlice(b.typeOf(e.Args[0])) {
+			return []Expr{Field{b.expr(e.Args[0]), "len"}}
 		}
 		return []Expr{Len{b.expr(e.Args[0])}}
+	case "cap":
+		if !isSlice(b.typeOf(e.Args[0])) {
+			b.l.fail(e, "cap of a %s", b.typeOf(e.Args[0]))
+		}
+		return []Expr{Field{b.expr(e.Args[0]), "cap"}}
 	case "append":
-		x := b.expr(e.Args[0])
-		if e.Ellipsis.IsValid() {
-			return []Expr{Concat{x, b.expr(e.Args[1])}}
-		}
-		var elems []Expr
-		elem := b.typeOf(e).Underlying().(*types.Slice).Elem()
-		for _, a := range e.Args[1:] {
-			elems = append(elems, b.exprTo(a, elem))
-		}
-		return []Expr{Append{x, elems}}
+		return []Expr{b.appendCall(e)}
+	case "copy":
+		return []Expr{b.copyCall(e)}
 	case "make":
 		t := b.typeOf(e)
 		switch u := t.Underlying().(type) {
@@ -1811,7 +1817,13 @@ func (b *fb) builtin(name string, e *ast.CallExpr) []Expr {
 			b.emit(&Instr{Op: OpMakeChan, Dst: dst, X: capacity})
 			return []Expr{Local{dst}}
 		case *types.Slice:
-			return []Expr{Repeat{N: b.expr(e.Args[1]), V: Const{b.zero(e, u.Elem())}}}
+			n := b.expr(e.Args[1])
+			c := n
+			if len(e.Args) > 2 {
+				c = b.expr(e.Args[2])
+			}
+			b.checks = append(b.checks, Guard{Cond: Bin{"&&", Bin{">=", n, Const{0}}, Bin{"<=", n, c}}, Msg: "makeslice: len out of range"})
+			return []Expr{b.newSlice(Repeat{N: c, V: Const{b.zero(e, u.Elem())}}, n, c)}
 		case *types.Map:
 			b.zero(e, t)
 			dst := b.temp(Ptr{})
@@ -2509,16 +2521,23 @@ func (b *fb) rangeStmt(s *ast.RangeStmt, label string) {
 		b.loops = b.loops[:len(b.loops)-1]
 		return
 	}
-	// Over an integer, or over a copy of a slice or array.
+	// Over an integer, the elements of a slice, or a copy of an array or
+	// string.
 	var n Expr
 	var seq string
+	var view Expr
 	if basic, isInt := t.(*types.Basic); isInt && basic.Info()&types.IsInteger != 0 {
 		limit := b.temp(0)
 		b.emit(&Instr{Op: OpAssign, Dst: limit, X: b.expr(s.X)})
 		n = Local{limit}
 	} else {
 		switch u := t.(type) {
-		case *types.Slice, *types.Array:
+		case *types.Slice:
+			// The slice is evaluated once; its elements are read as the
+			// loop reaches them.
+			view = b.held(b.expr(s.X))
+			n = Field{view, "len"}
+		case *types.Array:
 		case *types.Basic:
 			if u.Info()&types.IsString == 0 {
 				b.l.fail(s, "range over a %s", b.typeOf(s.X))
@@ -2527,17 +2546,26 @@ func (b *fb) rangeStmt(s *ast.RangeStmt, label string) {
 		default:
 			b.l.fail(s, "range over a %s", b.typeOf(s.X))
 		}
-		seq = b.temp(Seq{})
-		b.emit(&Instr{Op: OpAssign, Dst: seq, X: b.expr(s.X)})
-		n = Len{Local{seq}}
+		if view == nil {
+			seq = b.temp(Seq{})
+			b.emit(&Instr{Op: OpAssign, Dst: seq, X: b.expr(s.X)})
+			n = Len{Local{seq}}
+		}
 	}
 	i := b.temp(0)
 	b.emit(&Instr{Op: OpAssign, Dst: i, X: Const{0}})
 	head := b.here()
 	br := b.emit(&Instr{Op: OpIf, X: Bin{"<", Local{i}, n}})
 	setVar(s.Key, Local{i})
-	if seq != "" {
-		setVar(s.Value, Index{Local{seq}, Local{i}})
+	if id, isID := s.Value.(*ast.Ident); s.Value != nil && !(isID && id.Name == "_") {
+		switch {
+		case view != nil:
+			elem := t.(*types.Slice).Elem()
+			loc := &Loc{Kind: LPtr, Ptr: Field{view, "arr"}, Path: []PathElem{{Index: Bin{"+", Field{view, "off"}, Local{i}}, Raw: true}}}
+			setVar(s.Value, b.load(loc, b.zero(s, elem)))
+		case seq != "":
+			setVar(s.Value, Index{Local{seq}, Local{i}})
+		}
 	}
 	b.loops = append(b.loops, lp)
 	b.block(s.Body)

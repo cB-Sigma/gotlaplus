@@ -93,7 +93,7 @@
 </tr>
 <tr>
 <td>Slices</td>
-<td>Values. <code>append</code>, <code>len</code>, indexing and <code>s[a:b]</code> work, but two slices never share a backing array. A function that writes into a slice parameter is refused, because the caller would not see the change.</td>
+<td>Views onto a shared array, as in Go: a slice of a slice, or a slice passed to a function, sees the same elements. <code>append</code> writes into the array when there is room and makes a new one, with twice the capacity, when there is not. <code>copy</code>, <code>cap</code>, <code>make([]T, n, c)</code> and <code>s[a:b:c]</code> work.</td>
 </tr>
 <tr>
 <td>Maps</td>
@@ -177,7 +177,7 @@
 </tr>
 <tr>
 <td><code>sort</code>, <code>slices</code></td>
-<td><code>sort.Ints</code>, <code>sort.Strings</code>, <code>slices.Sort</code>, <code>SortFunc</code>, <code>Reverse</code>, <code>Contains</code>, <code>Index</code>, <code>Equal</code>, <code>Max</code>, <code>Min</code>, <code>IsSorted</code>.</td>
+<td><code>sort.Ints</code>, <code>sort.Strings</code>, <code>sort.Sort</code>, <code>sort.Stable</code>, <code>slices.Sort</code>, <code>SortFunc</code>, <code>Reverse</code>, <code>Contains</code>, <code>Index</code>, <code>Equal</code>, <code>Max</code>, <code>Min</code>, <code>IsSorted</code>.</td>
 </tr>
 <tr>
 <td><code>if</code>, <code>for</code>, <code>range</code>, <code>switch</code>, labelled <code>break</code> and <code>continue</code></td>
@@ -206,8 +206,7 @@
 </ul>
 <h2 id="not-translated-yet">Not translated yet</h2>
 <ul>
-<li>The rest of the standard library: <code>bytes</code>, <code>time</code> beyond timeouts, <code>sort.Slice</code> and <code>sort.Sort</code> (use <code>slices.SortFunc</code>), and so on.</li>
-<li>A function that writes into a slice it was passed. Return the slice and assign it in the caller.</li>
+<li>The rest of the standard library: <code>bytes</code>, <code>time</code> beyond timeouts, <code>sort.Slice</code> (use <code>slices.SortFunc</code>), and so on.</li>
 <li><code>errors.As</code> and <code>errors.Join</code>.</li>
 <li><code>goto</code>, <code>fallthrough</code>, and labels on statements other than loops.</li>
 <li>Map keys that hold pointers or interfaces.</li>
@@ -219,7 +218,7 @@
 <p>A read and a write of shared memory are always separate steps. <code>count++</code> on a shared <code>count</code> is a read followed by a write, and another goroutine can run in between. That is how lost updates are found.</p>
 <h2 id="data-races">Data races</h2>
 <p>In every state gotlaplus looks at what each goroutine will do next. If two of them are about to touch the same memory and at least one is a write, that is reported as a data race: both steps could happen now, so nothing orders them.</p>
-<p>&quot;The same memory&quot; is a variable, a struct field, an array or slice element, or a whole map: Go maps are not safe for concurrent use even on different keys. Two goroutines writing different fields of one struct, or different elements of one slice, do not race. Reading a slice's length does not race with writing one of its elements. Mixing a <code>sync/atomic</code> operation with a plain read or write of the same variable is a race.</p>
+<p>&quot;The same memory&quot; is a variable, a struct field, an array element, an element of the array a slice points into, or a whole map: Go maps are not safe for concurrent use even on different keys. Two goroutines writing different fields of one struct, or different elements of one slice, do not race. Two slices of one array race if they reach the same element. Mixing a <code>sync/atomic</code> operation with a plain read or write of the same variable is a race.</p>
 <h2 id="floats">Floats</h2>
 <p>TLA+ has only integers, so a <code>float64</code> is an exact fraction kept in lowest terms. Arithmetic and comparisons are exact: <code>0.1 + 0.2 == 0.3</code> is true here and false on real hardware. There is no rounding, no infinity and no NaN, and dividing by zero is reported as a panic. A check that depends on rounding error will not see it.</p>
 <h2 id="what-is-modelled-differently-from-go">What is modelled differently from Go</h2>
@@ -228,6 +227,8 @@
 <li><strong>Program exit.</strong> Goroutines keep running after <code>main</code> returns, so that one stuck for ever can be reported as a leak.</li>
 <li><strong><code>recover</code>.</strong> It stops a panic when called from any function a deferred call runs, not only from the deferred function itself.</li>
 <li><strong><code>sync/atomic</code>.</strong> Each operation is a short critical section, which gives the same results as the real lock-free one and more steps.</li>
+<li><strong>Slice growth.</strong> When <code>append</code> runs out of room the new array has twice the capacity. Go's growth depends on the element size, so code that relies on the exact capacity after an append can behave differently.</li>
+<li><strong>Garbage.</strong> Arrays and other heap objects are never freed. A package checked by calling its functions for ever can therefore keep reaching new states; limit it with <code>-calls</code>.</li>
 <li><strong>Weak memory.</strong> Every read sees the latest write.</li>
 </ul>
 

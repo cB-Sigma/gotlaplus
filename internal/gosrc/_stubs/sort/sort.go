@@ -1,29 +1,20 @@
 // Package sort is gotlaplus's stand-in for the standard sort package.
-//
-// gotlaplus treats a slice as a value, so a function cannot sort its
-// argument in place. Ints and Strings are marked "in place": a call
-// sort.Ints(x) is translated as x = inplaceInts(x).
 package sort
 
-func Ints(x []int)       { panic("gotlaplus: in place") }
-func Strings(x []string) { panic("gotlaplus: in place") }
-
-func inplaceInts(x []int) []int {
+func Ints(x []int) {
 	for i := 1; i < len(x); i++ {
 		for j := i; j > 0 && x[j] < x[j-1]; j-- {
 			x[j], x[j-1] = x[j-1], x[j]
 		}
 	}
-	return x
 }
 
-func inplaceStrings(x []string) []string {
+func Strings(x []string) {
 	for i := 1; i < len(x); i++ {
 		for j := i; j > 0 && x[j] < x[j-1]; j-- {
 			x[j], x[j-1] = x[j-1], x[j]
 		}
 	}
-	return x
 }
 
 func IntsAreSorted(x []int) bool {
@@ -54,15 +45,34 @@ func SearchInts(a []int, x int) int {
 	return len(a)
 }
 
-// Interface, Sort, Stable and Slice rearrange a slice through methods or
-// reflection, which gotlaplus's slices cannot do. Use slices.SortFunc.
+// Interface is what Sort needs from a collection.
 type Interface interface {
 	Len() int
 	Less(i, j int) bool
 	Swap(i, j int)
 }
 
-func Sort(data Interface)                         { panic("gotlaplus: not supported") }
-func Stable(data Interface)                       { panic("gotlaplus: not supported") }
+// Sort sorts data with an insertion sort, which is stable.
+func Sort(data Interface) {
+	for i := 1; i < data.Len(); i++ {
+		for j := i; j > 0 && data.Less(j, j-1); j-- {
+			data.Swap(j, j-1)
+		}
+	}
+}
+
+func Stable(data Interface) { Sort(data) }
+
+func IsSorted(data Interface) bool {
+	for i := 1; i < data.Len(); i++ {
+		if data.Less(i, i-1) {
+			return false
+		}
+	}
+	return true
+}
+
+// Slice and SliceStable swap elements of a slice of any type through
+// reflection, which gotlaplus does not translate. Use slices.SortFunc.
 func Slice(x any, less func(i, j int) bool)       { panic("gotlaplus: not supported") }
 func SliceStable(x any, less func(i, j int) bool) { panic("gotlaplus: not supported") }

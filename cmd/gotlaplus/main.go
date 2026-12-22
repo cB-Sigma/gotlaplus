@@ -83,6 +83,7 @@ func flags(cfg *gosrc.Config) *flag.FlagSet {
 	fs.StringVar(&cfg.OutDir, "o", "", "`directory` for the .tla and .cfg files (default: next to the Go file)")
 	fs.StringVar(&cfg.Jar, "tlc-jar", "", "`path` to tla2tools.jar (default: $GOTLA_TLA2TOOLS, then the download cache)")
 	fs.BoolVar(&cfg.Download, "download-tlc", false, "download the TLA+ tools if no tla2tools.jar is found")
+	fs.IntVar(&cfg.Calls, "calls", 0, "`number` of calls each caller makes before it stops (packages without main; 0 for no limit)")
 	fs.IntVar(&cfg.Callers, "callers", 1, "`number` of goroutines calling the exported functions at once (packages without main)")
 	fs.String("ints", "0,1,2", "`values` an int parameter of an exported function can take")
 	race := fs.Bool("race", true, "report data races")

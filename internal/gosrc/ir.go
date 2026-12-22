@@ -257,6 +257,7 @@ type PathElem struct {
 	Key    Expr   // a map key
 	Zero   Value  // what a missing map key reads as
 	Pseudo string // "len" or "keys" of a map
+	Raw    bool   // an index that has already been checked against a slice's length
 }
 
 type LocKind int
@@ -302,6 +303,9 @@ const (
 	OpPick                 // call any of Alts (API mode)
 	OpResults              // Rets = the results of the call that just returned
 	OpDelete               // delete the map entry at Loc
+	OpSeg                  // Dst = the elements of the slice X, as a sequence
+	OpAppend               // Dst = append(X, Args...) or append(X, Y...)
+	OpCopy                 // Dst = copy(X, Y)
 	OpRecover              // Dst = the value of the panic in progress, which it stops
 	OpExit                 // leave the function with results Args, after its deferred calls
 	OpChooseFrom           // Dst = any element of the set X
@@ -359,6 +363,8 @@ type Instr struct {
 	Dst    string
 	Ok     string // OpLoad of a map entry: whether the key was present
 	X      Expr
+	Y      Expr  // OpAppend, OpCopy: the source
+	Zero   Value // OpAppend: what spare capacity is filled with
 	Loc    *Loc
 	Fn     string
 	Args   []Expr
@@ -572,6 +578,7 @@ func walkExpr(x Expr, fn func(Expr)) {
 // exprs calls fn for every expression an instruction evaluates.
 func (in *Instr) exprs(fn func(Expr)) {
 	walkExpr(in.X, fn)
+	walkExpr(in.Y, fn)
 	for _, a := range in.Args {
 		walkExpr(a, fn)
 	}

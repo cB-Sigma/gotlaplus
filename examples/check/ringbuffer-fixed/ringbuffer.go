@@ -9,7 +9,11 @@ const size = 3 // room for size-1 items
 var (
 	buf        [size]int
 	head, tail int
-	model      []int // what a correct queue would hold
+
+	// A second queue that is obviously right, to compare against: the items
+	// in order, shifted down on every Pop.
+	model [size]int
+	count int
 )
 
 func length() int {
@@ -22,7 +26,8 @@ func Push(v int) {
 	}
 	buf[tail] = v
 	tail = (tail + 1) % size
-	model = append(model, v)
+	model[count] = v
+	count++
 }
 
 func Pop() {
@@ -33,13 +38,17 @@ func Pop() {
 		panic("Pop returned the wrong item")
 	}
 	head = (head + 1) % size
-	model = model[1:]
-	if length() != len(model) {
+	for i := 1; i < count; i++ {
+		model[i-1] = model[i]
+	}
+	count--
+	model[count] = 0
+	if length() != count {
 		panic("length is wrong after Pop")
 	}
 }
 
 // LengthMatches must hold between calls.
 func LengthMatches() bool {
-	return (tail-head+size)%size == len(model)
+	return (tail-head+size)%size == count
 }

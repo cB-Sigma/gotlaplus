@@ -503,7 +503,8 @@ func (b *fb) callArgs(e *ast.CallExpr, sig *types.Signature) []Expr {
 		args = append(args, b.exprTo(a, sig.Params().At(i).Type()))
 	}
 	if sig.Variadic() && !e.Ellipsis.IsValid() {
-		args = append(args, MkSeq{extra})
+		n := Const{len(extra)}
+		args = append(args, b.newSlice(MkSeq{extra}, n, n))
 	}
 	if len(args) != n {
 		b.l.fail(e, "this call (a function's results used directly as several arguments)")

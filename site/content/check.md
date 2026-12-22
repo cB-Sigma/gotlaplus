@@ -121,8 +121,11 @@ main_1_L13(g) ==
 | --- | --- | --- |
 | `-ints 0,1,2` | the values an `int` parameter takes | `0,1,2` |
 | `-callers 2` | how many goroutines call the functions at the same time | `1` |
+| `-calls 4` | how many calls each caller makes before it stops | no limit |
 
 A `bool` parameter takes both values and a `string` parameter takes `"a"` and `"b"`.
+
+Without `-calls` the search ends when no call leads to a state it has not seen. A package that allocates on every call, for example by appending to a slice, never gets there; gotlaplus then reports that it did not finish, which is not a pass, and `-calls` gives it an end.
 
 ## Rules
 

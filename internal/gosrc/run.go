@@ -85,6 +85,11 @@ func Check(files []string, cfg Config) (*Report, error) {
 	if cfg.Engine == "go" {
 		return rep, nil
 	}
+	if rep.Violation == nil && !rep.Native.Complete {
+		// TLC would not finish either; do not make the user wait for it.
+		rep.TLCNote = "the built-in search did not finish, so TLC was not started"
+		return rep, nil
+	}
 
 	java, jerr := tlcjar.Java()
 	var jar string
@@ -166,7 +171,12 @@ func (r *Report) Summary() string {
 		if r.Native.Violation == nil && r.Native.Complete {
 			fmt.Fprintf(&b, "The built-in search checked all %d states and found no violation.\n", r.Native.States)
 		} else if r.Native.Violation == nil {
-			fmt.Fprintf(&b, "The built-in search stopped after %d states without finding a violation. This is not a pass: raise -max-states or make the program smaller.\n", r.Native.States)
+			fmt.Fprintf(&b, "Not finished: the search stopped after %d states without finding a violation. This is not a pass.\n", r.Native.States)
+			if r.Program.API {
+				b.WriteString("The program may never run out of new states, for example because each call allocates. Limit the calls with -calls, or raise -max-states.\n")
+			} else {
+				b.WriteString("Make the program smaller, or raise -max-states.\n")
+			}
 		} else {
 			fmt.Fprintf(&b, "Found by the built-in search after %d steps (%d states).\n", r.Native.Depth, r.Native.States)
 		}

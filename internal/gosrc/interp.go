@@ -451,6 +451,39 @@ func (e env) path(p []PathElem) []any {
 	return out
 }
 
+// segment is the elements a slice covers.
+func (e env) segment(sl Rec) Seq {
+	n := sl.Vals[2].(int)
+	if n == 0 {
+		return Seq{}
+	}
+	arr, off := sl.Vals[0].(Ptr), sl.Vals[1].(int)
+	whole := getPath(e.s.heap[arr.ID], arr.Path).(Seq)
+	return append(Seq(nil), whole[off:off+n]...)
+}
+
+// overwrite replaces the elements of the array at arr from index at.
+func (e env) overwrite(arr Ptr, at int, vals Seq) {
+	whole := append(Seq(nil), getPath(e.s.heap[arr.ID], arr.Path).(Seq)...)
+	copy(whole[at:], vals)
+	e.s.heap[arr.ID] = putPath(e.s.heap[arr.ID], arr.Path, whole)
+}
+
+// source is what an append or a copy takes its values from.
+func (e env) source(in *Instr) Seq {
+	switch in.Fn {
+	case "slice":
+		return e.segment(e.eval(in.Y).(Rec))
+	case "seq":
+		return e.eval(in.Y).(Seq)
+	}
+	vals := make(Seq, len(in.Args))
+	for i, a := range in.Args {
+		vals[i] = e.eval(a)
+	}
+	return vals
+}
+
 func getPath(v Value, path []any) Value {
 	for _, p := range path {
 		switch p := p.(type) {
@@ -707,6 +740,38 @@ func (m *Machine) simple(in *Instr) func(ns *State, g *goroutine, f *frame, e en
 				m, _ := ns.heap[p.ID].(MapVal)
 				f.locals[in.Ok] = m.find(e.eval(in.Loc.Path[0].Key)) >= 0
 			}
+		case OpSeg:
+			f.locals[in.Dst] = e.segment(e.eval(in.X).(Rec))
+		case OpAppend:
+			sl := e.eval(in.X).(Rec)
+			vals := e.source(in)
+			arr, off, n, c := sl.Vals[0].(Ptr), sl.Vals[1].(int), sl.Vals[2].(int), sl.Vals[3].(int)
+			if n+len(vals) <= c {
+				// There is room: write into the array, where other slices of
+				// it will see the new elements.
+				if len(vals) > 0 {
+					e.overwrite(arr, off+n, vals)
+				}
+				f.locals[in.Dst] = Rec{Keys: sliceKeys, Vals: []Value{arr, off, n + len(vals), c}}
+				break
+			}
+			grown := max(2*c, n+len(vals))
+			fresh := append(append(Seq(nil), e.segment(sl)...), vals...)
+			for len(fresh) < grown {
+				fresh = append(fresh, in.Zero)
+			}
+			g.n++
+			oid := fmt.Sprintf("%s.%d", g.id, g.n)
+			ns.heap[oid] = fresh
+			f.locals[in.Dst] = Rec{Keys: sliceKeys, Vals: []Value{Ptr{ID: oid}, 0, n + len(vals), grown}}
+		case OpCopy:
+			dst := e.eval(in.X).(Rec)
+			src := e.source(in)
+			k := min(dst.Vals[2].(int), len(src))
+			if k > 0 {
+				e.overwrite(dst.Vals[0].(Ptr), dst.Vals[1].(int), src[:k])
+			}
+			f.locals[in.Dst] = k
 		case OpDelete:
 			if p := e.eval(in.Loc.Ptr).(Ptr); p.ID != "" {
 				ns.heap[p.ID] = ns.heap[p.ID].(MapVal).without(e.eval(in.Loc.Path[0].Key))
@@ -834,7 +899,7 @@ func (m *Machine) stepVisible(s *State, id string, ids []string) []succ {
 		return one(func(*State, *goroutine, *frame, env) string { return "" })
 	}
 	switch in.Op {
-	case OpLoad, OpStore, OpAssign, OpIf, OpDelete:
+	case OpLoad, OpStore, OpAssign, OpIf, OpDelete, OpSeg, OpAppend, OpCopy:
 		return []succ{m.guarded(s, id, in, m.simple(in))}
 	case OpChooseFrom:
 		var out []succ
@@ -1210,6 +1275,18 @@ func (m *Machine) pendingAccess(s *State, g *goroutine) (a access, ok bool) {
 	if in == nil {
 		return a, false
 	}
+	defer func() {
+		if r := recover(); r != nil {
+			if _, isRT := r.(runtimeError); isRT {
+				ok = false
+				return
+			}
+			panic(r)
+		}
+	}()
+	if in.Op == OpSeg || in.Op == OpAppend || in.Op == OpCopy {
+		return m.sliceAccess(s, g, in)
+	}
 	loc, write, has := in.access()
 	if !has {
 		return a, false
@@ -1244,6 +1321,33 @@ func (m *Machine) pendingAccess(s *State, g *goroutine) (a access, ok bool) {
 	}
 	a.path = append(append([]any(nil), p.Path...), a.path...)
 	return a, true
+}
+
+// sliceAccess is what reading a whole slice, an append or a copy touches:
+// an append with room writes the element after the slice's last; one
+// without room reads the array to copy it; a copy writes its destination.
+func (m *Machine) sliceAccess(s *State, g *goroutine, in *Instr) (access, bool) {
+	e := env{s, g.stack[len(g.stack)-1]}
+	sl := e.eval(in.X).(Rec)
+	arr, off, n, c := sl.Vals[0].(Ptr), sl.Vals[1].(int), sl.Vals[2].(int), sl.Vals[3].(int)
+	a := access{g: g.id, in: in, root: "H" + arr.ID, path: append([]any(nil), arr.Path...)}
+	switch in.Op {
+	case OpSeg:
+		return a, n > 0
+	case OpCopy:
+		a.write = true
+		return a, min(n, len(e.source(in))) > 0
+	}
+	k := len(e.source(in))
+	switch {
+	case k == 0:
+		return a, false
+	case n+k <= c:
+		a.write = true
+		a.path = append(a.path, off+n)
+		return a, true
+	}
+	return a, n > 0
 }
 
 func isPrefix(p, q []any) bool {

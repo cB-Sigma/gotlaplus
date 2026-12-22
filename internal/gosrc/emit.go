@@ -38,7 +38,7 @@ var reserved = map[string]bool{"heap": true, "chans": true, "routines": true, "v
 	"NewId": true, "Call": true, "Spawn": true, "Panic": true, "Before": true, "Init": true, "Next": true, "Run": true, "Return": true,
 	"NewFrame": true, "Internal": true, "NoPanic": true, "Receives": true, "Sends": true, "Deliver": true, "GoDiv": true, "GoMod": true,
 	"Quiescent": true, "Access": true, "Races": true, "NoAccess": true, "IsPrefix": true, "NoDataRace": true, "f": true, "g": true, "h": true, "c": true, "cur": true, "Len": true, "Head": true, "Tail": true, "Append": true,
-	"SubSeq": true, "Seq": true, "Digits": true, "SeqLess": true, "Gcd": true, "Rat": true, "RatAdd": true, "RatSub": true, "RatMul": true, "RatDiv": true, "RatLess": true, "sign": true, "div": true, "n": true, "NoValue": true, "Recoverers": true, "CanRecover": true, "EmptyMap": true, "MapHas": true, "MapGet": true, "MapLen": true, "MapKeys": true, "MapPut": true, "MapDel": true, "k": true, "j": true, "zero": true, "q": true, "i": true, "d": true, "s": true, "v": true, "a": true, "b": true, "p": true, "x": true, "hp": true,
+	"SubSeq": true, "Seq": true, "Zeros": true, "Seg": true, "Overwrite": true, "vals": true, "src": true, "at": true, "z": true, "Digits": true, "SeqLess": true, "Gcd": true, "Rat": true, "RatAdd": true, "RatSub": true, "RatMul": true, "RatDiv": true, "RatLess": true, "sign": true, "div": true, "n": true, "NoValue": true, "Recoverers": true, "CanRecover": true, "EmptyMap": true, "MapHas": true, "MapGet": true, "MapLen": true, "MapKeys": true, "MapPut": true, "MapDel": true, "k": true, "j": true, "zero": true, "q": true, "i": true, "d": true, "s": true, "v": true, "a": true, "b": true, "p": true, "x": true, "hp": true,
 	"path": true, "fn": true, "args": true, "label": true, "callee": true, "c1": true, "c2": true, "c3": true, "c4": true, "c5": true, "c6": true,
 	"c7": true, "c8": true, "c9": true, "Spec": true, "Me": true, "Int": true, "Nat": true, "TRUE": true, "FALSE": true, "BOOLEAN": true, "STRING": true, "Cardinality": true}
 
@@ -328,7 +328,7 @@ func (em *emitter) x(e Expr, fr string) string {
 		}
 		return "<<" + strings.Join(parts, ", ") + ">>"
 	case Repeat:
-		return "[i \\in 1.." + em.x(e.N, fr) + " |-> " + em.x(e.V, fr) + "]"
+		return "Zeros(" + em.x(e.N, fr) + ", " + em.x(e.V, fr) + ")"
 	case With:
 		return "[" + em.x(e.X, fr) + " EXCEPT !" + em.suffix(e.Path, fr) + " = " + em.x(e.V, fr) + "]"
 	case PtrAdd:
@@ -435,6 +435,25 @@ func (em *emitter) frameCall(fn string, args []string) string {
 	return name + "(" + strings.Join(args, ", ") + ")"
 }
 
+// source is what an append or a copy takes its values from.
+func (em *emitter) source(in *Instr) string {
+	return em.sourceIn(in, "f")
+}
+
+func (em *emitter) sourceIn(in *Instr, fr string) string {
+	switch in.Fn {
+	case "slice":
+		return "Seg(" + em.x(in.Y, fr) + ")"
+	case "seq":
+		return em.x(in.Y, fr)
+	}
+	parts := make([]string, len(in.Args))
+	for i, a := range in.Args {
+		parts[i] = em.x(a, fr)
+	}
+	return "<<" + strings.Join(parts, ", ") + ">>"
+}
+
 // callee is the frame an instruction's call starts in.
 func (em *emitter) callee(in *Instr) string {
 	if in.Fn != "" {
@@ -506,6 +525,22 @@ func (em *emitter) instr(f *Func, in *Instr) string {
 			upd = append(upd, "!."+in.Ok+" = MapHas("+em.x(in.Loc.Ptr, "f")+", "+em.x(in.Loc.Path[0].Key, "f")+")")
 		}
 		body = em.step(next, nil, "", upd...)
+	case OpSeg:
+		body = em.step(next, nil, "", "!."+in.Dst+" = Seg("+em.x(in.X, "f")+")")
+	case OpAppend:
+		grown := "[arr |-> [id |-> NewId(g), path |-> <<>>], off |-> 0, len |-> s.len + Len(vals), cap |-> c]"
+		body = "LET s == " + em.x(in.X, "f") + "\n    vals == " + em.source(in) + "\nIN IF s.len + Len(vals) <= s.cap\n   THEN " + indent(conj(
+			"routines' = SetTop(g, "+frameWith(next, "!."+in.Dst+" = [s EXCEPT !.len = @ + Len(vals)]")+")",
+			"heap' = IF Len(vals) = 0 THEN heap ELSE Store(heap, s.arr, Overwrite(Deref(s.arr), s.off + s.len, vals))",
+			em.unchanged("heap")), 8) + "\n   ELSE LET c == IF 2 * s.cap > s.len + Len(vals) THEN 2 * s.cap ELSE s.len + Len(vals) IN\n        " + indent(conj(
+			"routines' = Bump(g, "+frameWith(next, "!."+in.Dst+" = "+grown)+")",
+			"heap' = (NewId(g) :> (Seg(s) \\o vals \\o Zeros(c - s.len - Len(vals), "+tlaValue(in.Zero)+"))) @@ heap",
+			em.unchanged("heap")), 8)
+	case OpCopy:
+		body = "LET d == " + em.x(in.X, "f") + "\n    src == " + em.source(in) + "\n    k == IF d.len < Len(src) THEN d.len ELSE Len(src)\nIN " + indent(conj(
+			"routines' = SetTop(g, "+frameWith(next, "!."+in.Dst+" = k")+")",
+			"heap' = IF k = 0 THEN heap ELSE Store(heap, d.arr, Overwrite(Deref(d.arr), d.off, SubSeq(src, 1, k)))",
+			em.unchanged("heap")), 3)
 	case OpDelete:
 		body = conj("routines' = SetTop(g, "+frameWith(next)+")",
 			"heap' = MapDel(heap, "+em.x(in.Loc.Ptr, "f")+", "+em.x(in.Loc.Path[0].Key, "f")+")", em.unchanged("heap"))
@@ -752,6 +787,24 @@ func (em *emitter) accessTable() string {
 			continue
 		}
 		for _, in := range f.Instrs {
+			if in.Op == OpSeg || in.Op == OpAppend || in.Op == OpCopy {
+				sl := em.x(in.X, "Top(g)")
+				at := "At(g, \"" + in.Label + "\")"
+				whole := func(write string) string {
+					return "[w |-> " + write + ", hdr |-> FALSE, glob |-> \"\", id |-> " + sl + ".arr.id, path |-> " + sl + ".arr.path]"
+				}
+				switch in.Op {
+				case OpSeg:
+					rows = append(rows, at+" /\\ "+sl+".len > 0 ->\n           "+whole("FALSE"))
+				case OpCopy:
+					rows = append(rows, at+" /\\ "+sl+".len > 0 /\\ Len("+em.sourceIn(in, "Top(g)")+") > 0 ->\n           "+whole("TRUE"))
+				default:
+					vals := em.sourceIn(in, "Top(g)")
+					rows = append(rows, at+" /\\ Len("+vals+") > 0 /\\ "+sl+".len + Len("+vals+") <= "+sl+".cap ->\n           [w |-> TRUE, hdr |-> FALSE, glob |-> \"\", id |-> "+sl+".arr.id, path |-> "+sl+".arr.path \\o <<"+sl+".off + "+sl+".len + 1>>]")
+					rows = append(rows, at+" /\\ Len("+vals+") > 0 /\\ "+sl+".len > 0 ->\n           "+whole("FALSE"))
+				}
+				continue
+			}
 			loc, write, ok := in.access()
 			if !ok {
 				continue
@@ -860,6 +913,14 @@ MapKeys(p) == IF p = Nil THEN {} ELSE DOMAIN heap[p.id]
 MapPut(hp, p, k, x) == [hp EXCEPT ![p.id] = (k :> x) @@ hp[p.id]]
 MapDel(hp, p, k) ==
     IF p = Nil THEN hp ELSE [hp EXCEPT ![p.id] = [j \in DOMAIN hp[p.id] \ {k} |-> hp[p.id][j]]]
+
+\* A slice is a view onto an array on the heap: [arr, off, len, cap]. Seg(s)
+\* is the elements it covers, and Overwrite(a, at, vals) is the array a with
+\* vals written from position at + 1.
+RECURSIVE Zeros(_, _)
+Zeros(k, z) == IF k <= 0 THEN <<>> ELSE <<z>> \o Zeros(k - 1, z)
+Seg(s) == IF s.len = 0 THEN <<>> ELSE SubSeq(Deref(s.arr), s.off + 1, s.off + s.len)
+Overwrite(a, at, vals) == SubSeq(a, 1, at) \o vals \o SubSeq(a, at + Len(vals) + 1, Len(a))
 
 \* Each goroutine has a call stack; the last frame is the running one.
 Stack(g) == routines[g].stack
