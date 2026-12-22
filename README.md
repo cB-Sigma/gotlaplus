@@ -196,7 +196,7 @@ not a proof for other sizes or for the parts of Go the translator simplifies:
 - The number of states grows quickly. A few goroutines with a handful of steps
   each take seconds; much more can take minutes or not finish.
 
-The translator is new. What backs it: 44 Go programs that TLC and the built-in
+The translator is new. What backs it: 43 Go programs that TLC and the built-in
 search must agree on (verdict, shortest counterexample, state count), and a
 test that damages the generated TLA+ in six ways and requires each to be
 noticed. If it gives you a wrong answer, please open an issue with the file.

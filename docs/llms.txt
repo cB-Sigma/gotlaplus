@@ -34,7 +34,7 @@ Plain Go programs in [`examples/check`](https://github.com/cB-Sigma/gotlaplus/tr
 
 gotlaplus is a project by Abhinav Gautam.
 
-Under the hood, gotlaplus turns each Go statement into a TLA+ action and lets [TLC](https://github.com/tlaplus/tlaplus) explore every reachable state. A second, built-in search walks the same actions without Java, and the two must agree. CI holds them to that on 44 programs.
+Under the hood, gotlaplus turns each Go statement into a TLA+ action and lets [TLC](https://github.com/tlaplus/tlaplus) explore every reachable state. A second, built-in search walks the same actions without Java, and the two must agree. CI holds them to that on 43 programs.
 
 Inspired by [TLA-ts](https://tla-ts.com).
 
