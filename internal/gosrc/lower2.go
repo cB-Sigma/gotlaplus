@@ -220,6 +220,9 @@ func (l *lowerer) dispatcher(iface types.Type, method string, at ast.Node) strin
 		rets, results = append(rets, r), append(results, Local{r})
 	}
 	d.fn.Results = len(rets)
+	for i := 0; i < sig.Results().Len(); i++ {
+		d.fn.ZeroRets = append(d.fn.ZeroRets, l.zero(at, sig.Results().At(i).Type()))
+	}
 	for _, dyn := range l.implementers(iface) {
 		br := d.emit(&Instr{Op: OpIf, X: Bin{"==", Field{Local{x}, "type"}, Const{l.tag(dyn)}}})
 		named := dyn
@@ -254,7 +257,7 @@ func (l *lowerer) dispatcher(iface types.Type, method string, at ast.Node) strin
 		d.emit(&Instr{Op: OpRet, Args: results})
 		d.fn.Instrs[br].Else = d.here()
 	}
-	d.emit(&Instr{Op: OpPanic, X: Const{"method call on an interface holding a type gotlaplus did not expect"}})
+	d.emit(&Instr{Op: OpPanic, X: Const{Rec{Keys: ifaceKeys, Vals: []Value{"string", "method call on an interface holding a type gotlaplus did not expect"}}}})
 	d.finish(nil)
 	return name
 }

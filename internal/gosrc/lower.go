@@ -42,6 +42,8 @@ type lowerer struct {
 	lits    map[string]int
 	units   []*unit
 	named   []*types.Named
+	// hasRecover says some function calls recover, so panics unwind.
+	hasRecover bool
 }
 
 // Translate reads the Go files and lowers the package to a Program.
@@ -130,6 +132,14 @@ func (l *lowerer) run() {
 				}
 			}
 			l.findEscapes(f)
+			ast.Inspect(f, func(n ast.Node) bool {
+				if id, ok := n.(*ast.Ident); ok && id.Name == "recover" {
+					if _, builtin := l.info.Uses[id].(*types.Builtin); builtin {
+						l.hasRecover = true
+					}
+				}
+				return true
+			})
 		}
 	}
 	// Globals, in declaration order.
@@ -600,13 +610,13 @@ type fb struct {
 	checks  []Guard
 	loops   []*loop
 	inv     bool
-	named   []string // named results
+	named   []*types.Var // named results
 	sig     *types.Signature
 	wrapArg ast.Expr // the %w operand fmt.Errorf is formatting
 }
 
 func (l *lowerer) newFunc(name string, outer *fb) *fb {
-	b := &fb{l: l, fn: &Func{Name: name}, names: map[types.Object]string{}, used: map[string]bool{"pc": true, "defers": true, "ret": true}}
+	b := &fb{l: l, fn: &Func{Name: name, Exit: -1}, names: map[types.Object]string{}, used: map[string]bool{"pc": true, "defers": true, "ret": true}}
 	if name != "$inv" {
 		if l.prog.Funcs[name] == nil {
 			l.prog.Order = append(l.prog.Order, name)
@@ -700,6 +710,11 @@ func (b *fb) param(id *ast.Ident) {
 }
 
 func (b *fb) signature(ft *ast.FuncType) {
+	if b.sig != nil {
+		for i := 0; i < b.sig.Results().Len(); i++ {
+			b.fn.ZeroRets = append(b.fn.ZeroRets, b.l.zero(ft, b.sig.Results().At(i).Type()))
+		}
+	}
 	for _, f := range ft.Params.List {
 		for _, id := range f.Names {
 			b.param(id)
@@ -721,7 +736,7 @@ func (b *fb) signature(ft *ast.FuncType) {
 				}
 				b.pos(id)
 				b.define(id, Const{b.l.zero(id, b.l.info.Defs[id].Type())})
-				b.named = append(b.named, id.Name)
+				b.named = append(b.named, b.l.info.Defs[id].(*types.Var))
 			}
 		}
 	}
@@ -735,6 +750,16 @@ func (b *fb) finish(body *ast.BlockStmt) {
 		b.src = "}"
 	}
 	b.emit(&Instr{Op: OpRet, Desc: "return"})
+	if len(b.named) > 0 {
+		// Named results are read after the deferred calls, which may have
+		// changed them.
+		b.fn.Exit = b.here()
+		var args []Expr
+		for _, v := range b.named {
+			args = append(args, b.load(b.varLoc(v, body), b.l.zero(body, v.Type())))
+		}
+		b.emit(&Instr{Op: OpExit, Args: args})
+	}
 	b.compact()
 	if b.fn.Name == "$inv" {
 		return
@@ -860,12 +885,15 @@ func (b *fb) compact() {
 			walk(in.Else)
 			return
 		}
-		if in.Op != OpRet && in.Op != OpPanic {
+		if in.Op != OpRet && in.Op != OpPanic && in.Op != OpExit {
 			walk(in.Next)
 		}
 		walk(in.Else)
 	}
 	walk(resolve(0))
+	if b.fn.Exit >= 0 {
+		walk(b.fn.Exit)
+	}
 	index := make([]int, len(ins)+1)
 	var kept []*Instr
 	for i, in := range ins {
@@ -897,6 +925,7 @@ func (b *fb) compact() {
 			in.Cases[c].Next = fix(in.Cases[c].Next)
 		}
 	}
+	b.fn.Exit = fix(b.fn.Exit)
 	b.fn.Instrs = kept
 }
 
@@ -1589,8 +1618,17 @@ func (b *fb) builtin(name string, e *ast.CallExpr) []Expr {
 		b.emit(&Instr{Op: OpNew, Dst: dst, X: Const{b.l.zero(e, b.l.info.Types[e.Args[0]].Type)}})
 		return []Expr{Local{dst}}
 	case "panic":
-		b.emit(&Instr{Op: OpPanic, X: b.message(e.Args[0])})
+		msg := b.message(e.Args[0])
+		if t := b.typeOf(e.Args[0]); !types.IsInterface(t) {
+			msg = MkRec{Keys: ifaceKeys, Vals: []Expr{Const{b.l.tag(t)}, msg}}
+		}
+		b.emit(&Instr{Op: OpPanic, X: msg})
 		return []Expr{nil}
+	case "recover":
+		dst := b.temp(nilIface())
+		b.fn.Recovers = true
+		b.emit(&Instr{Op: OpRecover, Dst: dst})
+		return []Expr{Local{dst}}
 	case "close":
 		b.emit(&Instr{Op: OpClose, X: b.expr(e.Args[0])})
 		return []Expr{nil}
@@ -1610,7 +1648,9 @@ func (b *fb) builtin(name string, e *ast.CallExpr) []Expr {
 func (b *fb) message(e ast.Expr) Expr {
 	if call, ok := e.(*ast.CallExpr); ok {
 		if pkg, name := pkgFunc(b.l.info, call); pkg == "fmt" && name == "Sprintf" {
-			return b.sprintf(call.Args[0], call.Args[1:], true)
+			// With a recover in the program the message can be inspected,
+			// so it has to be exact.
+			return b.sprintf(call.Args[0], call.Args[1:], !b.l.hasRecover)
 		}
 	}
 	return b.expr(e)
@@ -1924,15 +1964,7 @@ func (b *fb) stmt(s ast.Stmt) {
 		b.spawn(OpDefer, s.Call)
 	case *ast.ReturnStmt:
 		var args []Expr
-		if len(s.Results) == 0 {
-			for _, name := range b.named {
-				for obj, local := range b.names {
-					if obj.Name() == name && local == name {
-						args = append(args, b.load(b.varLoc(obj.(*types.Var), s), 0))
-					}
-				}
-			}
-		} else if len(s.Results) == 1 && b.fn.Results > 1 {
+		if len(s.Results) == 1 && b.fn.Results > 1 {
 			args = b.call(s.Results[0].(*ast.CallExpr), b.fn.Results)
 		} else {
 			for i, r := range s.Results {
@@ -1945,6 +1977,20 @@ func (b *fb) stmt(s ast.Stmt) {
 				}
 				args = append(args, b.exprTo(r, to))
 			}
+		}
+		if len(b.named) > 0 {
+			// return x, y assigns the named results; they are read again
+			// after the deferred calls.
+			var vals []Expr
+			for i, a := range args {
+				t := b.temp(b.l.zero(s, b.named[i].Type()))
+				b.emit(&Instr{Op: OpAssign, Dst: t, X: a})
+				vals = append(vals, Local{t})
+			}
+			for i, v := range vals {
+				b.store(b.varLoc(b.named[i], s), v)
+			}
+			args = nil
 		}
 		b.emit(&Instr{Op: OpRet, Args: args})
 	case *ast.IfStmt:

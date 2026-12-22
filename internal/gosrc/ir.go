@@ -300,6 +300,8 @@ const (
 	OpPick                 // call any of Alts (API mode)
 	OpResults              // Rets = the results of the call that just returned
 	OpDelete               // delete the map entry at Loc
+	OpRecover              // Dst = the value of the panic in progress, which it stops
+	OpExit                 // leave the function with results Args, after its deferred calls
 	OpChooseFrom           // Dst = any element of the set X
 
 	OpLock
@@ -373,7 +375,7 @@ func (in *Instr) Visible() bool {
 	switch in.Op {
 	case OpAssign, OpIf:
 		return in.reads
-	case OpJump, OpCall, OpRet, OpGo, OpDefer, OpNew, OpMakeChan, OpPanic, OpResults:
+	case OpJump, OpCall, OpRet, OpGo, OpDefer, OpNew, OpMakeChan, OpPanic, OpResults, OpRecover, OpExit:
 		return false
 	case OpLoad, OpStore, OpDelete:
 		return in.Loc.shared()
@@ -411,6 +413,11 @@ type Func struct {
 	Locals  []LocalVar // including params and temporaries
 	Instrs  []*Instr
 	Results int
+	// Exit is where a function with named results goes once its deferred
+	// calls have run, to read the results they may have changed; -1 if none.
+	Exit     int
+	ZeroRets []Value // what the function returns if a panic in it is recovered
+	Recovers bool    // its body calls recover
 }
 
 type Global struct {

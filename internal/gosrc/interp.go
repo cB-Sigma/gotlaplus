@@ -26,7 +26,8 @@ type goroutine struct {
 	n     int     // heap objects and channels created so far
 	kids  int     // goroutines started so far
 	ret   []Value // results of the call that just returned
-	panic string  // set once it has panicked
+	pan   Value   // the value of a panic that is unwinding the stack, or nil
+	panic string  // set once it has panicked for good
 }
 
 type chanState struct {
@@ -98,6 +99,10 @@ func (s *State) key(p *Program) string {
 		g := s.gs[id]
 		fmt.Fprintf(&b, "%s:%d:%d:%v", id, g.n, g.kids, g.panic != "")
 		encode(&b, Seq(g.ret))
+		if g.pan != nil {
+			b.WriteByte('!')
+			encode(&b, g.pan)
+		}
 		for _, f := range g.stack {
 			fmt.Fprintf(&b, "<%s@%d", f.fn.Name, f.pc)
 			for _, l := range f.fn.Locals {
@@ -151,6 +156,7 @@ func (m *Machine) newFrame(fn string, args []Value) *frame {
 	for i, p := range f.Params {
 		fr.locals[p] = args[i]
 	}
+	fr.ret = f.ZeroRets
 	return fr
 }
 
@@ -536,9 +542,20 @@ func (m *Machine) guarded(s *State, id string, in *Instr, body func(ns *State, g
 	g, f := ns.own(id)
 	e := env{ns, f}
 	note := ""
+	var thrown Value // the value of an explicit panic
 	fail := func(msg string) succ {
 		ns := s.clone()
-		g, _ := ns.own(id)
+		g, f := ns.own(id)
+		if m.canRecover(g) {
+			// Unwind: run this frame's deferred calls, one of which may
+			// recover.
+			g.pan = thrown
+			if thrown == nil {
+				g.pan = Rec{Keys: ifaceKeys, Vals: []Value{"runtime.Error", msg}}
+			}
+			f.pc = -1
+			return succ{ns, m.describe(g, in, "panic: "+msg+" (deferred calls run)")}
+		}
 		g.panic = msg
 		return succ{ns, m.describe(g, in, "panic: "+msg)}
 	}
@@ -560,6 +577,9 @@ func (m *Machine) guarded(s *State, id string, in *Instr, body func(ns *State, g
 				failed = &out
 				return
 			}
+		}
+		if in.Op == OpPanic {
+			thrown = e.eval(in.X)
 		}
 		note = body(ns, g, f, e)
 	}()
@@ -587,16 +607,51 @@ func (m *Machine) stepLocal(s *State, id string) []succ {
 			st.Note = "run deferred call"
 			return []succ{{ns, st}}
 		}
-		g.stack = g.stack[:len(g.stack)-1]
-		if len(g.stack) == 0 {
-			delete(ns.gs, id)
-			st.Note = "goroutine ends"
+		if g.pan != nil {
+			// The panic was not recovered here: carry on in the caller.
+			if len(g.stack) == 1 {
+				g.panic = panicText(g.pan)
+				st.Note = "panic: " + g.panic
+				return []succ{{ns, st}}
+			}
+			g.stack = g.stack[:len(g.stack)-1]
+			caller := *g.stack[len(g.stack)-1]
+			caller.pc = -1
+			g.stack[len(g.stack)-1] = &caller
+			st.Note = "the panic continues in the caller"
 			return []succ{{ns, st}}
 		}
-		g.ret = f.ret
+		if f.fn.Exit >= 0 {
+			f.pc = f.fn.Exit
+			return []succ{{ns, st}}
+		}
+		m.leave(ns, g, f, &st)
 		return []succ{{ns, st}}
 	}
 	return []succ{m.guarded(s, id, in, m.simple(in))}
+}
+
+// leave pops g's top frame f, handing its results to the caller. The
+// goroutine ends with its last frame.
+func (m *Machine) leave(ns *State, g *goroutine, f *frame, st *Step) {
+	g.stack = g.stack[:len(g.stack)-1]
+	if len(g.stack) == 0 {
+		delete(ns.gs, g.id)
+		st.Note = "goroutine ends"
+		return
+	}
+	g.ret = f.ret
+}
+
+func (m *Machine) canRecover(g *goroutine) bool {
+	for _, f := range g.stack {
+		for _, d := range f.defers {
+			if fn := m.P.Funcs[d.fn]; fn != nil && fn.Recovers {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // simple executes an instruction that has one outcome and cannot block.
@@ -662,6 +717,20 @@ func (m *Machine) simple(in *Instr) func(ns *State, g *goroutine, f *frame, e en
 			f.locals[in.Dst] = Chan{cid}
 		case OpPanic:
 			return "panic: " + panicText(e.eval(in.X))
+		case OpRecover:
+			f.locals[in.Dst] = nilIface()
+			if g.pan != nil {
+				f.locals[in.Dst] = g.pan
+				g.pan = nil
+			}
+		case OpExit:
+			f.ret = make([]Value, len(in.Args))
+			for i, a := range in.Args {
+				f.ret[i] = e.eval(a)
+			}
+			var st Step
+			m.leave(ns, g, f, &st)
+			return st.Note
 		default:
 			panic(fmt.Sprintf("gosrc: op %d is not local", in.Op))
 		}
@@ -1210,8 +1279,11 @@ func (m *Machine) race(s *State) *Violation {
 // panicText is how a panic value is shown.
 func panicText(v Value) string {
 	if r, ok := v.(Rec); ok && len(r.Keys) == 2 && r.Keys[0] == "type" {
-		if r.Vals[0] == "" {
+		switch r.Vals[0] {
+		case "":
 			return "nil"
+		case "string", "runtime.Error":
+			return fmt.Sprint(r.Vals[1])
 		}
 		return fmt.Sprintf("%v (%v)", r.Vals[1], r.Vals[0])
 	}

@@ -38,7 +38,7 @@ var reserved = map[string]bool{"heap": true, "chans": true, "routines": true, "v
 	"NewId": true, "Call": true, "Spawn": true, "Panic": true, "Before": true, "Init": true, "Next": true, "Run": true, "Return": true,
 	"NewFrame": true, "Internal": true, "NoPanic": true, "Receives": true, "Sends": true, "Deliver": true, "GoDiv": true, "GoMod": true,
 	"Quiescent": true, "Access": true, "Races": true, "NoAccess": true, "IsPrefix": true, "NoDataRace": true, "f": true, "g": true, "h": true, "c": true, "cur": true, "Len": true, "Head": true, "Tail": true, "Append": true,
-	"SubSeq": true, "Seq": true, "EmptyMap": true, "MapHas": true, "MapGet": true, "MapLen": true, "MapKeys": true, "MapPut": true, "MapDel": true, "k": true, "j": true, "zero": true, "q": true, "i": true, "d": true, "s": true, "v": true, "a": true, "b": true, "p": true, "x": true, "hp": true,
+	"SubSeq": true, "Seq": true, "NoValue": true, "Recoverers": true, "CanRecover": true, "EmptyMap": true, "MapHas": true, "MapGet": true, "MapLen": true, "MapKeys": true, "MapPut": true, "MapDel": true, "k": true, "j": true, "zero": true, "q": true, "i": true, "d": true, "s": true, "v": true, "a": true, "b": true, "p": true, "x": true, "hp": true,
 	"path": true, "fn": true, "args": true, "label": true, "callee": true, "c1": true, "c2": true, "c3": true, "c4": true, "c5": true, "c6": true,
 	"c7": true, "c8": true, "c9": true, "Spec": true, "Me": true, "Int": true, "Nat": true, "TRUE": true, "FALSE": true, "BOOLEAN": true, "STRING": true, "Cardinality": true}
 
@@ -448,7 +448,10 @@ func (em *emitter) step(next string, l *Loc, val string, extraUpd ...string) str
 	return conj("routines' = SetTop(g, "+frameWith(next, append(extraUpd, upd)...)+")", set, em.unchanged(changed))
 }
 
-func (em *emitter) panics() string { return "Panic(g)" }
+// panics is a goroutine panicking with a runtime message.
+func (em *emitter) panics(msg string) string {
+	return "Panic(g, [type |-> \"runtime.Error\", val |-> " + tlaString(msg) + "])"
+}
 
 // ---- instructions ----
 
@@ -502,7 +505,11 @@ func (em *emitter) instr(f *Func, in *Instr) string {
 		body = conj("routines' = Bump(g, "+frameWith(next, "!."+in.Dst+" = NewId(g)")+")",
 			"chans' = (NewId(g) :> [cap |-> "+em.x(in.X, "f")+", buf |-> <<>>, closed |-> FALSE]) @@ chans", em.unchanged("chans"))
 	case OpPanic:
-		body = em.panics()
+		body = "Panic(g, " + em.x(in.X, "f") + ")"
+	case OpRecover:
+		body = conj("routines' = [routines EXCEPT ![g].stack = ReplaceTop(g, "+frameWith(next, "!."+in.Dst+" = routines[g].pan")+"), ![g].pan = NoValue]", em.unchanged())
+	case OpExit:
+		body = conj("routines' = IF Len(Stack(g)) = 1\n             THEN [h \\in DOMAIN routines \\ {g} |-> routines[h]]\n             ELSE [routines EXCEPT ![g].stack = SubSeq(Stack(g), 1, Len(Stack(g)) - 1), ![g].ret = <<"+strings.Join(em.args(in.Args), ", ")+">>]", em.unchanged())
 	case OpChoose:
 		body = "\\E i \\in 0..(" + em.x(in.X, "f") + " - 1) :\n   " + indent(em.step(next, nil, "", "!."+in.Dst+" = i"), 3)
 	case OpPick:
@@ -517,19 +524,18 @@ func (em *emitter) instr(f *Func, in *Instr) string {
 		body = conj(disj(alts...), em.unchanged())
 	case OpClose:
 		c := em.x(in.X, "f")
-		body = "LET c == " + c + " IN\nIF c # <<>> /\\ ~chans[c].closed\nTHEN " + indent(conj("routines' = SetTop(g, "+frameWith(next)+")",
-			"chans' = [chans EXCEPT ![c].closed = TRUE]", em.unchanged("chans")), 5) + "\nELSE " + em.panics()
+		body = "LET c == " + c + " IN\nIF c = <<>> THEN " + em.panics("close of nil channel") + "\nELSE IF chans[c].closed THEN " + em.panics("close of closed channel") +
+			"\nELSE " + indent(conj("routines' = SetTop(g, "+frameWith(next)+")",
+			"chans' = [chans EXCEPT ![c].closed = TRUE]", em.unchanged("chans")), 5)
 	case OpSelect:
 		body = em.selectBody(f, in)
 	default:
 		body = em.syncBody(f, in, next)
 	}
-	if len(in.Checks) > 0 && in.Op != OpPanic {
-		var conds []string
-		for _, c := range in.Checks {
-			conds = append(conds, em.x(c.Cond, "f"))
-		}
-		body = "IF " + strings.Join(conds, " /\\ ") + "\nTHEN " + indent(body, 5) + "\nELSE " + em.panics() + "   \\* " + in.Checks[0].Msg
+	// The first check that fails decides the panic.
+	for i := len(in.Checks) - 1; i >= 0; i-- {
+		c := in.Checks[i]
+		body = "IF " + em.x(c.Cond, "f") + "\nTHEN " + indent(body, 5) + "\nELSE " + em.panics("runtime error: "+c.Msg)
 	}
 	var b strings.Builder
 	if in.Pos.Line > 0 {
@@ -545,7 +551,7 @@ func (em *emitter) syncBody(f *Func, in *Instr, next string) string {
 	set := func(val string) string { return em.step(next, in.Loc, val) }
 	stay := em.step(next, nil, "")
 	ite := func(cond, then, msg string) string {
-		return let + "IF " + cond + "\nTHEN " + indent(then, 5) + "\nELSE " + em.panics() + "   \\* " + msg
+		return let + "IF " + cond + "\nTHEN " + indent(then, 5) + "\nELSE " + em.panics("sync: "+msg)
 	}
 	switch in.Op {
 	case OpLock:
@@ -612,7 +618,7 @@ func (em *emitter) selectBody(f *Func, in *Instr) string {
 		let := "LET " + name + " == " + ch + " IN\n"
 		if c.Send {
 			v := em.x(c.Val, "f")
-			body := conj(name+" # <<>>", "IF chans["+name+"].closed\nTHEN "+em.panics()+"   \\* send on closed channel\nELSE "+indent(disj(
+			body := conj(name+" # <<>>", "IF chans["+name+"].closed\nTHEN "+em.panics("send on closed channel")+"\nELSE "+indent(disj(
 				conj("Len(chans["+name+"].buf) < chans["+name+"].cap", move, "chans' = [chans EXCEPT !["+name+"].buf = Append(@, "+v+")]", em.unchanged("chans")),
 				conj("chans["+name+"].cap = 0", "\\E h \\in DOMAIN routines \\ {g} :\n   "+indent(conj("Receives(h, "+name+")",
 					"routines' = [routines EXCEPT ![g].stack = ReplaceTop(g, "+frameWith(next)+"),\n                             ![h].stack = ReplaceTop(h, Deliver(h, "+name+", "+v+"))]"), 3), em.unchanged()),
@@ -764,6 +770,8 @@ NoDataRace ==
 // ---- module ----
 
 const prelude = `Nil == [id |-> <<>>, path |-> <<>>]
+\* An interface holding nothing; also "no panic in progress".
+NoValue == [type |-> "", val |-> <<>>]
 
 \* Go's integer division and remainder truncate towards zero.
 GoDiv(a, b) == IF (a >= 0) = (b >= 0) THEN (IF a >= 0 THEN a ELSE 0 - a) \div (IF b >= 0 THEN b ELSE 0 - b)
@@ -801,7 +809,7 @@ NewId(g) == Append(g, routines[g].n + 1)
 Bump(g, f) == [routines EXCEPT ![g].stack = ReplaceTop(g, f), ![g].n = @ + 1]
 Call(g, f, callee) == [routines EXCEPT ![g].stack = Append(ReplaceTop(g, f), callee)]
 Spawn(g, f, callee) ==
-    (Append(g, routines[g].kids + 1) :> [stack |-> <<callee>>, n |-> 0, kids |-> 0, ret |-> <<>>])
+    (Append(g, routines[g].kids + 1) :> [stack |-> <<callee>>, n |-> 0, kids |-> 0, ret |-> <<>>, pan |-> NoValue])
         @@ [routines EXCEPT ![g].stack = ReplaceTop(g, f), ![g].kids = @ + 1]
 
 \* a comes before b: the order in which goroutines take invisible steps.
@@ -830,8 +838,18 @@ func (em *emitter) module(init *State) string {
 	b.WriteString("    routines    \\* goroutines: call stack, creation counters, last call's results\n\n")
 	fmt.Fprintf(&b, "vars == <<%s, routines>>\n\n", strings.Join(em.shared(), ", "))
 	b.WriteString(prelude)
-	b.WriteString("\n\\* A goroutine that panics stops where it is.\nPanic(g) ==\n    " +
-		indent(conj("routines' = SetTop(g, [Top(g) EXCEPT !.pc = \"panic\"])", em.unchanged()), 4) + "\n\n")
+	var recoverers []string
+	for _, name := range p.Order {
+		if f := p.Funcs[name]; f != nil && f.Recovers {
+			recoverers = append(recoverers, tlaString(name))
+		}
+	}
+	b.WriteString("\n\\* A panic stops the goroutine where it is, unless a deferred call that is\n\\* still to run calls recover. Then the stack unwinds through the deferred\n\\* calls instead.\n")
+	b.WriteString("Recoverers == {" + strings.Join(recoverers, ", ") + "}\n")
+	b.WriteString("CanRecover(g) ==\n    \\E i \\in 1..Len(Stack(g)) : \\E j \\in 1..Len(Stack(g)[i].defers) : Stack(g)[i].defers[j].fn \\in Recoverers\n")
+	b.WriteString("Panic(g, v) ==\n    " + indent(conj(
+		"routines' = IF CanRecover(g)\n             THEN [routines EXCEPT ![g].stack = ReplaceTop(g, [Top(g) EXCEPT !.pc = \"return\"]), ![g].pan = v]\n             ELSE SetTop(g, [Top(g) EXCEPT !.pc = \"panic\"])",
+		em.unchanged()), 4) + "\n\n")
 
 	// Frames.
 	b.WriteString("\\* The frame a function starts with: its parameters, and its other locals at\n\\* their zero values.\n")
@@ -855,7 +873,11 @@ func (em *emitter) module(init *State) string {
 				fields = append(fields, l.Name+" |-> "+tlaValue(l.Zero))
 			}
 		}
-		fields = append(fields, "defers |-> <<>>", "ret |-> <<>>")
+		exit := `""`
+		if f.Exit >= 0 {
+			exit = em.label(f, f.Exit)
+		}
+		fields = append(fields, "defers |-> <<>>", "ret |-> "+tlaValue(Seq(f.ZeroRets)), "exit |-> "+exit)
 		head := "Frame_" + fnIdent(name)
 		var argv []string
 		for i := range f.Params {
@@ -890,8 +912,9 @@ func (em *emitter) module(init *State) string {
 	}
 	internal = append(internal, `"return"`)
 
-	b.WriteString(`\* Returning: run the deferred calls, last one first, then hand the results
-\* to the caller. A goroutine whose last frame returns is gone.
+	b.WriteString(`\* Returning: run the deferred calls, last one first. Then, if a panic is
+\* still unwinding, carry on in the caller; otherwise hand the results to
+\* the caller. A goroutine whose last frame returns is gone.
 Return(g) ==
     /\ At(g, "return")
     /\ LET f == Top(g)
@@ -899,6 +922,12 @@ Return(g) ==
        IN IF f.defers # <<>>
           THEN LET d == f.defers[Len(f.defers)] IN
                routines' = Call(g, [f EXCEPT !.defers = SubSeq(@, 1, Len(@) - 1)], NewFrame(d.fn, d.args))
+          ELSE IF routines[g].pan.type # ""
+          THEN IF Len(s) = 1
+               THEN routines' = SetTop(g, [f EXCEPT !.pc = "panic"])
+               ELSE routines' = [routines EXCEPT ![g].stack = [SubSeq(s, 1, Len(s) - 1) EXCEPT ![Len(s) - 1].pc = "return"]]
+          ELSE IF f.exit # ""
+          THEN routines' = SetTop(g, [f EXCEPT !.pc = f.exit])   \* read the named results
           ELSE IF Len(s) = 1
           THEN routines' = [h \in DOMAIN routines \ {g} |-> routines[h]]
           ELSE routines' = [routines EXCEPT ![g].stack = SubSeq(s, 1, Len(s) - 1), ![g].ret = f.ret]
@@ -936,7 +965,7 @@ Return(g) ==
 	ids = sortedKeys(init.gs)
 	for i := len(ids) - 1; i >= 0; i-- {
 		g := init.gs[ids[i]]
-		rs = fmt.Sprintf("(%s :> [stack |-> <<%s>>, n |-> %d, kids |-> 0, ret |-> <<>>]) @@ %s", tlaID(ids[i]), em.frameCall(g.stack[0].fn.Name, nil), g.n, rs)
+		rs = fmt.Sprintf("(%s :> [stack |-> <<%s>>, n |-> %d, kids |-> 0, ret |-> <<>>, pan |-> NoValue]) @@ %s", tlaID(ids[i]), em.frameCall(g.stack[0].fn.Name, nil), g.n, rs)
 	}
 	inits = append(inits, "routines = "+rs)
 	b.WriteString("Init ==\n    " + indent(conj(inits...), 4) + "\n\n")
