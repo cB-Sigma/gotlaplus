@@ -1,40 +1,29 @@
 title: Using it with a coding agent
 nav: With a coding agent
-summary: Writing the model is the part that takes thought. A coding agent can draft it; the checker keeps the agent honest.
-section: Guide
-order: 7
+summary: A prompt to paste, and what to ask the agent to do.
+section: Check Go code
+order: 3
 ---
-Deciding what to model and which properties matter is the slow part of model checking. A coding agent can draft that if it has the documentation, and the checker then runs the search, so a claimed bug comes with a schedule you can replay.
-
-## A prompt to start from
+## The prompt
 
 ```
-Read https://cb-sigma.github.io/gotlaplus/llms.txt, then use gotlaplus to model the
-concurrent parts of this Go project (goroutines, channels, locks) and check them with
-go test. Show me each violation it finds with the steps that cause it, and ask before
-you change any code.
+Read https://cb-sigma.github.io/gotlaplus/llms.txt, then use gotlaplus to formally verify the Go code in this project. Show me each violation it finds with the steps that cause it, and ask before you change any code.
 ```
 
 [`llms.txt`](../llms.txt) is this whole site as one plain-text file.
 
-## What to ask for
+## What the agent should do
 
-**Ask for a model, not a port.** The agent should pick one concurrent mechanism (a worker pool's shutdown, a cache's invalidation, a connection's close path) and model its goroutines, locks and channels. Business logic that doesn't affect ordering should be left out. A model that mirrors the whole program will be too big to check.
+1. Install the command: `go install github.com/cB-Sigma/gotlaplus/cmd/gotlaplus@latest`.
+2. Pick one piece of the project where goroutines share something: a queue, a cache, a shutdown path.
+3. Run `gotlaplus check` on it. If the file uses Go that gotlaplus [refuses](../go-subset/), copy the piece into a small file that keeps the goroutines, locks and channels and drops the rest. Say in a comment which file and function it came from.
+4. Add a rule, an exported `func() bool`, for anything that must always be true.
+5. Show the violation exactly as printed, with the rows of the trace.
+6. Apply the fix to the small file, run the check again and show that it passes, before touching the real code.
 
-**Ask for the property first.** Before any code: what should always be true? "No item is delivered twice." "After `Close` returns, no goroutine is still running." If the agent can't state it, the model isn't ready.
+## What to watch for
 
-**Ask it to keep the mapping.** Each model should say, in a comment, which file and functions it stands for. When the checker finds something, you'll want to look at the real code.
-
-**Have it show the trace, then stop.** A violation in the model is a hypothesis about the real code. Sometimes the model is wrong: it left out a lock that exists, or allowed something the real code prevents. Read the trace against the source before anything gets "fixed".
-
-## Reading what comes back
-
-When a check fails, there are three possibilities, and it is worth saying which one you think it is:
-
-1. **A real bug.** The schedule in the trace can happen in the real code.
-2. **A modelling error.** The model permits a step the real system doesn't. Fix the model and rerun.
-3. **A deliberate simplification biting.** For instance, a timeout modelled as "may fire at any moment" when the real timeout is long. Often still worth knowing: the code is only correct because of timing.
-
-When a check passes, remember [what a pass means](../limits/): the model is correct at that size. Ask the agent what it left out.
-
-When the checker returns an error instead of a verdict, the [errors page](../errors/) says what each one means. Agents tend to hit two of them: using a plain `go` statement, and sharing an ordinary variable between goroutines. Both messages say how to fix it.
+- **A pass covers the file that was checked.** If the agent simplified the code, the pass is about the simplified file. Ask it what it left out.
+- **A refusal is not a result.** `cannot translate ...` means nothing was checked.
+- **"TLC did not run"** means only the built-in search ran. Ask for `-download-tlc`, or install Java.
+- **Sizes are small on purpose.** Two or three goroutines and a couple of items are where these bugs show up. Bigger runs take much longer.

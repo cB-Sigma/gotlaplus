@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>gotlaplus: formally verify Go code</title>
-<meta name="description" content="Formally verify Go code.">
+<meta name="description" content="Formally verify Go code with TLA&#43;.">
 <link rel="stylesheet" href="./style.css">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c2410c'/%3E%3Cpath d='M9 22V10h14M16 10v12' stroke='%23fff' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
 </head>
@@ -12,8 +12,8 @@
 <header class="top">
   <a class="brand" href="./"><span class="mark">⊤</span>gotlaplus</a>
   <nav>
-    <a href="./getting-started/">Docs</a>
-    <a href="./bugs/">Real bugs</a>
+    <a href="./check/">Docs</a>
+    <a href="./go-subset/">Supported Go</a>
     <a href="https://pkg.go.dev/github.com/cB-Sigma/gotlaplus/tla">API</a>
     <a href="https://github.com/cB-Sigma/gotlaplus">GitHub</a>
   </nav>
@@ -21,7 +21,7 @@
 
 <main class="home">
 <section class="hero">
-  <h1>Formally verify Go code.</h1>
+  <h1>Formally verify Go code with TLA+.</h1>
   <div class="cta">
     <button class="btn" type="button" data-copy="agent-prompt">Copy agent prompt</button>
     <a class="ghost" href="https://github.com/cB-Sigma/gotlaplus">GitHub</a>
@@ -30,9 +30,9 @@
 
 <h2>How it works</h2>
 <ol class="how">
-  <li>Write a Go test with <code>tla.Check</code></li>
-  <li><code>go test</code> checks every order the code can run in</li>
-  <li>Get any violations, with the steps that caused them</li>
+  <li>Run <code>gotlaplus check [file].go</code></li>
+  <li>gotlaplus converts it to TLA+ and TLC checks every state</li>
+  <li>Get any violations, with the Go steps that caused them</li>
 </ol>
 
 <div class="demo-head">
@@ -44,11 +44,11 @@
 </div>
 <section class="stepper" id="stepper" aria-label="A failing run, step by step">
   <div class="pane code">
-    <div class="cap">counter_test.go</div>
+    <div class="cap">counter.go</div>
     <ol id="src"></ol>
   </div>
   <div class="pane trace">
-    <div class="cap">go test <span id="verdict"></span></div>
+    <div class="cap">gotlaplus check counter.go <span id="verdict"></span></div>
     <ol id="steps"></ol>
     <div class="state" id="state"></div>
     <div class="controls" id="controls">
@@ -70,18 +70,19 @@
   </div>
   <p>Or install it yourself:</p>
   <div class="copy">
-    <code id="go-get">go get github.com/cB-Sigma/gotlaplus</code>
+    <code id="go-get">go install github.com/cB-Sigma/gotlaplus/cmd/gotlaplus@latest</code>
     <button type="button" data-copy="go-get">Copy</button>
   </div>
 </section>
-<h2 id="bugs-reproduced-span-classcount176span">Bugs reproduced <span class="count">176</span></h2>
-<p>gotlaplus reproduces these bugs. The projects had already found and fixed them.</p>
+<h2 id="examples">Examples</h2>
+<p>Plain Go programs in <a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/check"><code>examples/check</code></a>, each in a broken and a fixed version.</p>
 <ul class="bugs">
-<li><b>Kubernetes</b> <small>2 steps</small><p>A request that timed out left its worker goroutine blocked forever on an unbuffered channel.</p></li>
-<li><b>etcd</b> <small>12 steps</small><p>Assigning a token sent on a channel while holding a mutex the receiver needed.</p></li>
-<li><b>Docker</b> <small>5 steps</small><p>Two <code>DeleteDevice</code> calls took the device lock and the global lock in opposite orders.</p></li>
+<li><b>counter</b> <small>panic: lost update</small><p>Two goroutines read a counter, then both write it.</p></li>
+<li><b>philosophers</b> <small>deadlock</small><p>Everyone picks up the left fork first.</p></li>
+<li><b>boundedqueue</b> <small>deadlock</small><p>A blocking queue calls <code>Signal</code> where it needs <code>Broadcast</code>.</p></li>
+<li><b>twophase</b> <small>invariant: Atomic is false</small><p>A participant in a two-phase commit times out and aborts on its own.</p></li>
+<li><b>ringbuffer</b> <small>invariant: LengthMatches is false</small><p>No goroutines. A queue whose length is wrong once it wraps around.</p></li>
 </ul>
-<p><a href="bugs/">View 173 more bugs</a></p>
 <h2 id="docs">Docs</h2>
 <table>
 <thead>
@@ -92,105 +93,114 @@
 </thead>
 <tbody>
 <tr>
-<td><a href="getting-started/">Getting started</a></td>
-<td>One test, its failure and the fix</td>
+<td><a href="check/">Check a Go file</a></td>
+<td>Install, one run, its violation and the fix</td>
 </tr>
 <tr>
-<td><a href="writing-models/">Writing models</a></td>
-<td>Mutexes, channels, <code>select</code>, <code>Choose</code></td>
+<td><a href="go-subset/">What Go it understands</a></td>
+<td>The supported subset and what is refused</td>
 </tr>
 <tr>
-<td><a href="properties/">Properties</a></td>
-<td><code>Assert</code>, <code>Invariant</code>, deadlock</td>
-</tr>
-<tr>
-<td><a href="traces/">Traces and replay</a></td>
-<td>Reading the steps and rerunning them</td>
-</tr>
-<tr>
-<td><a href="examples/">Examples</a></td>
-<td>Five small tests, broken and fixed</td>
-</tr>
-<tr>
-<td><a href="tlc/">TLC</a></td>
-<td>Exporting to TLA+ and checking with TLC</td>
-</tr>
-<tr>
-<td><a href="options/">Options</a></td>
-<td>Every option and result field</td>
-</tr>
-<tr>
-<td><a href="errors/">Errors</a></td>
-<td>What the checker refuses, and why</td>
+<td><a href="agents/">With a coding agent</a></td>
+<td>The prompt and what to ask for</td>
 </tr>
 <tr>
 <td><a href="limits/">What a pass means</a></td>
 <td>What is checked and what isn't</td>
 </tr>
+<tr>
+<td><a href="getting-started/">The Go library</a></td>
+<td>Writing a model by hand as a Go test</td>
+</tr>
+<tr>
+<td><a href="bugs/">Real bugs</a></td>
+<td>176 known bugs reproduced with the library</td>
+</tr>
 </tbody>
 </table>
 <h2 id="about">About</h2>
 <p>gotlaplus is a project by Abhinav Gautam.</p>
-<p>Under the hood, each goroutine in the test runs one step at a time, and the checker tries every order of those steps. It can also export the test to TLA+ and check it with <a href="tlc/">TLC</a>. CI runs 36 models through both and requires the same result.</p>
+<p>Under the hood, gotlaplus turns each Go statement into a TLA+ action and lets <a href="https://github.com/tlaplus/tlaplus">TLC</a> explore every reachable state. A second, built-in search walks the same actions without Java, and the two must agree. CI holds them to that on 32 programs.</p>
 <p>Inspired by <a href="https://tla-ts.com">TLA-ts</a>.</p>
 
 </main>
 <script>
 (function () {
   var bugSrc = [
-    'func TestCounter(t *testing.T) {',
-    '    tla.Check(t, func() {',
-    '        count := tla.NewVar("count", 0)',
-    '        var wg tla.WaitGroup',
+    'package main',
     '',
-    '        for i := 0; i < 2; i++ {',
-    '            wg.Go(func() {',
-    '                v := count.Load()',
-    '                count.Store(v + 1)',
-    '            })',
-    '        }',
+    'import "sync"',
     '',
-    '        wg.Wait()',
-    '        got := count.Load()',
-    '        tla.Assert(got == 2, "lost update: count is %d", got)',
-    '    })',
+    'var count int',
+    '',
+    'func main() {',
+    '    var wg sync.WaitGroup',
+    '    for i := 0; i < 2; i++ {',
+    '        wg.Add(1)',
+    '        go func() {',
+    '            defer wg.Done()',
+    '            v := count',
+    '            count = v + 1',
+    '        }()',
+    '    }',
+    '    wg.Wait()',
+    '    if count != 2 {',
+    '        panic("lost update")',
+    '    }',
     '}'
   ];
   var fixSrc = [
-    'func TestCounter(t *testing.T) {',
-    '    tla.Check(t, func() {',
-    '        count := tla.NewVar("count", 0)',
-    '        var wg tla.WaitGroup',
-    '        var mu tla.Mutex',
+    'package main',
     '',
-    '        for i := 0; i < 2; i++ {',
-    '            wg.Go(func() {',
-    '                mu.Lock()',
-    '                v := count.Load()',
-    '                count.Store(v + 1)',
-    '                mu.Unlock()',
-    '            })',
-    '        }',
+    'import "sync"',
     '',
-    '        wg.Wait()',
-    '        got := count.Load()',
-    '        tla.Assert(got == 2, "lost update: count is %d", got)',
-    '    })',
+    'var (',
+    '    mu    sync.Mutex',
+    '    count int',
+    ')',
+    '',
+    'func main() {',
+    '    var wg sync.WaitGroup',
+    '    for i := 0; i < 2; i++ {',
+    '        wg.Add(1)',
+    '        go func() {',
+    '            defer wg.Done()',
+    '            mu.Lock()',
+    '            v := count',
+    '            count = v + 1',
+    '            mu.Unlock()',
+    '        }()',
+    '    }',
+    '    wg.Wait()',
+    '    if count != 2 {',
+    '        panic("lost update")',
+    '    }',
     '}'
   ];
   
   var steps = [
-    ['', 'initial state', 3, {count: 0, wg: 0}, ''],
-    ['main', 'waitgroup#1.Add(1) = 1', 7, {count: 0, wg: 1}, 'main starts the first goroutine'],
-    ['main', 'waitgroup#1.Add(1) = 2', 7, {count: 0, wg: 2}, 'and the second'],
-    ['g1', 'load count = 0', 8, {count: 0, wg: 2, g1: 0}, 'g1 reads 0'],
-    ['g2', 'load count = 0', 8, {count: 0, wg: 2, g1: 0, g2: 0}, 'g2 also reads 0, before g1 has written'],
-    ['g1', 'store count = 1', 9, {count: 1, wg: 2, g1: 0, g2: 0}, 'g1 writes 0 + 1'],
-    ['g1', 'waitgroup#1.Done() = 1', 10, {count: 1, wg: 1, g2: 0}, ''],
-    ['g2', 'store count = 1', 9, {count: 1, wg: 1, g2: 0}, 'g2 writes 0 + 1 as well: one increment is lost'],
-    ['g2', 'waitgroup#1.Done() = 0', 10, {count: 1, wg: 0}, ''],
-    ['main', 'waitgroup#1.Wait() returns', 13, {count: 1, wg: 0}, ''],
-    ['main', 'load count = 1', 14, {count: 1, wg: 0}, 'the assertion on the next line fails']
+    ['', 'start', 5, {count: 0}, ''],
+    ['main', 'var wg sync.WaitGroup', 8, {count: 0}, ''],
+    ['main', 'for i := 0; i < 2; i++ {', 9, {count: 0}, ''],
+    ['main', 'wg.Add(1)', 10, {count: 0}, ''],
+    ['main', 'go func() {', 11, {count: 0}, 'main starts g1'],
+    ['main', 'for i := 0; i < 2; i++ {', 9, {count: 0}, ''],
+    ['g1', 'defer wg.Done()', 12, {count: 0}, ''],
+    ['main', 'wg.Add(1)', 10, {count: 0}, ''],
+    ['main', 'go func() {', 11, {count: 0}, 'and g2'],
+    ['main', 'for i := 0; i < 2; i++ {', 9, {count: 0}, ''],
+    ['g2', 'defer wg.Done()', 12, {count: 0}, ''],
+    ['g1', 'v := count', 13, {count: 0, g1: 0}, 'g1 reads 0'],
+    ['g2', 'v := count', 13, {count: 0, g1: 0, g2: 0}, 'g2 also reads 0, before g1 has written'],
+    ['g1', 'count = v + 1', 14, {count: 1, g1: 0, g2: 0}, 'g1 writes 0 + 1'],
+    ['g1', '}', 15, {count: 1, g2: 0}, ''],
+    ['g1', 'wg.Done()', 12, {count: 1, g2: 0}, ''],
+    ['g2', 'count = v + 1', 14, {count: 1, g2: 0}, 'g2 writes 0 + 1 as well: one update is lost'],
+    ['g2', '}', 15, {count: 1}, ''],
+    ['g2', 'wg.Done()', 12, {count: 1}, ''],
+    ['main', 'wg.Wait()', 17, {count: 1}, ''],
+    ['main', 'if count != 2 {', 18, {count: 1}, ''],
+    ['main', 'panic("lost update")', 19, {count: 1}, 'panic: lost update']
   ];
   var srcEl = document.getElementById('src'), stepsEl = document.getElementById('steps');
   var stateEl = document.getElementById('state'), posEl = document.getElementById('pos');
@@ -220,7 +230,7 @@
     var s = steps[cur];
     [].forEach.call(srcEl.children, function (li, n) { li.className = n + 1 === s[2] ? 'on who-' + (s[0] || 'main') : ''; });
     [].forEach.call(stepsEl.children, function (li, n) { li.classList.toggle('on', n === cur); li.classList.toggle('done', n < cur); });
-    var st = s[3], html = chip('count', st.count) + chip('waitgroup', st.wg);
+    var st = s[3], html = chip('count', st.count);
     if ('g1' in st) html += chip("g1's v", st.g1);
     if ('g2' in st) html += chip("g2's v", st.g2);
     stateEl.innerHTML = html + (s[4] ? '<em>' + s[4] + '</em>' : '');
@@ -250,15 +260,15 @@
     fixTab.setAttribute('aria-selected', String(fixed));
     stepper.classList.toggle('fixed', fixed);
     if (fixed) {
-      source(fixSrc, [5, 9, 12]);
+      source(fixSrc, [6, 16, 19]);
       stepper.classList.remove('failed');
       verdict.textContent = 'ok';
-      stateEl.innerHTML = '<span><i>violations</i> 0</span><span><i>states checked</i> 42</span>' +
-        '<em>Every order checked. No violations.</em>';
+      stateEl.innerHTML = '<span><i>violations</i> 0</span><span><i>states checked</i> 137</span>' +
+        '<em>TLC checked all 137 states and found no violation.</em>';
     } else {
       source(bugSrc);
-      verdict.textContent = 'assertion failed: lost update: count is 1';
-      show(4);
+      verdict.textContent = 'panic: lost update';
+      show(12);
     }
   }
   bugTab.onclick = function () { mode(false); };

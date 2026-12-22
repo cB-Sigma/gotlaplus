@@ -1,7 +1,7 @@
 title: Real bugs
 summary: <!--bugs:count--> concurrency bugs that were reported and fixed in Kubernetes, Docker, etcd, CockroachDB, gRPC and other Go projects, each written as a model that the checker fails before the fix and passes after it.
-section: Guide
-order: 6
+section: Go library
+order: 9
 ---
 The [examples](../examples/) are textbook problems. This page is the other kind of evidence: bugs that real projects shipped, noticed and fixed.
 

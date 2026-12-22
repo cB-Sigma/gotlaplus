@@ -1,8 +1,8 @@
 title: When the checker says no
 nav: Errors
 summary: The checker refuses models it can't check correctly. These are the messages, what causes them, and what to do.
-section: Reference
-order: 10
+section: Go library
+order: 12
 ---
 If a model checker silently skips part of the state space, its passes mean nothing. So when gotlaplus meets something it can't handle, it stops and reports it. None of the situations below produce a pass.
 

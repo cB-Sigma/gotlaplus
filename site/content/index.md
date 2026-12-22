@@ -1,37 +1,34 @@
 title: gotlaplus
-summary: Formally verify Go code.
+summary: Formally verify Go code with TLA+.
 order: 0
 ---
-## Bugs reproduced <span class="count"><!--bugs:count--></span>
+## Examples
 
-gotlaplus reproduces these bugs. The projects had already found and fixed them.
+Plain Go programs in [`examples/check`](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/check), each in a broken and a fixed version.
 
 <ul class="bugs">
-<li><b>Kubernetes</b> <small>2 steps</small><p>A request that timed out left its worker goroutine blocked forever on an unbuffered channel.</p></li>
-<li><b>etcd</b> <small>12 steps</small><p>Assigning a token sent on a channel while holding a mutex the receiver needed.</p></li>
-<li><b>Docker</b> <small>5 steps</small><p>Two <code>DeleteDevice</code> calls took the device lock and the global lock in opposite orders.</p></li>
+<li><b>counter</b> <small>panic: lost update</small><p>Two goroutines read a counter, then both write it.</p></li>
+<li><b>philosophers</b> <small>deadlock</small><p>Everyone picks up the left fork first.</p></li>
+<li><b>boundedqueue</b> <small>deadlock</small><p>A blocking queue calls <code>Signal</code> where it needs <code>Broadcast</code>.</p></li>
+<li><b>twophase</b> <small>invariant: Atomic is false</small><p>A participant in a two-phase commit times out and aborts on its own.</p></li>
+<li><b>ringbuffer</b> <small>invariant: LengthMatches is false</small><p>No goroutines. A queue whose length is wrong once it wraps around.</p></li>
 </ul>
-
-[View 173 more bugs](bugs/)
 
 ## Docs
 
 | Page | Covers |
 | --- | --- |
-| [Getting started](getting-started/) | One test, its failure and the fix |
-| [Writing models](writing-models/) | Mutexes, channels, `select`, `Choose` |
-| [Properties](properties/) | `Assert`, `Invariant`, deadlock |
-| [Traces and replay](traces/) | Reading the steps and rerunning them |
-| [Examples](examples/) | Five small tests, broken and fixed |
-| [TLC](tlc/) | Exporting to TLA+ and checking with TLC |
-| [Options](options/) | Every option and result field |
-| [Errors](errors/) | What the checker refuses, and why |
+| [Check a Go file](check/) | Install, one run, its violation and the fix |
+| [What Go it understands](go-subset/) | The supported subset and what is refused |
+| [With a coding agent](agents/) | The prompt and what to ask for |
 | [What a pass means](limits/) | What is checked and what isn't |
+| [The Go library](getting-started/) | Writing a model by hand as a Go test |
+| [Real bugs](bugs/) | <!--bugs:count--> known bugs reproduced with the library |
 
 ## About
 
 gotlaplus is a project by Abhinav Gautam.
 
-Under the hood, each goroutine in the test runs one step at a time, and the checker tries every order of those steps. It can also export the test to TLA+ and check it with [TLC](tlc/). CI runs 36 models through both and requires the same result.
+Under the hood, gotlaplus turns each Go statement into a TLA+ action and lets [TLC](https://github.com/tlaplus/tlaplus) explore every reachable state. A second, built-in search walks the same actions without Java, and the two must agree. CI holds them to that on 32 programs.
 
 Inspired by [TLA-ts](https://tla-ts.com).

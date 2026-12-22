@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What Go it understands · gotlaplus</title>
+<meta name="description" content="The subset of Go that gotlaplus check translates, how each part is modelled, and what it refuses.">
+<link rel="stylesheet" href="../style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c2410c'/%3E%3Cpath d='M9 22V10h14M16 10v12' stroke='%23fff' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../"><span class="mark">⊤</span>gotlaplus</a>
+  <nav>
+    <a href="../check/">Docs</a>
+    <a href="../go-subset/">Supported Go</a>
+    <a href="https://pkg.go.dev/github.com/cB-Sigma/gotlaplus/tla">API</a>
+    <a href="https://github.com/cB-Sigma/gotlaplus">GitHub</a>
+  </nav>
+</header>
+
+<div class="shell">
+  <aside class="side">
+    <details open>
+      <summary>Contents</summary>
+      
+      <p class="sec">Check Go code</p>
+      <ul>
+        <li><a href="../check/">Check a Go file</a></li>
+        <li><a href="../go-subset/" aria-current="page">What Go it understands</a></li>
+        <li><a href="../agents/">With a coding agent</a></li>
+        
+      </ul>
+      
+      <p class="sec">Go library</p>
+      <ul>
+        <li><a href="../getting-started/">Getting started</a></li>
+        <li><a href="../writing-models/">Writing models</a></li>
+        <li><a href="../properties/">Properties</a></li>
+        <li><a href="../traces/">Traces and replay</a></li>
+        <li><a href="../examples/">Examples</a></li>
+        <li><a href="../bugs/">Real bugs</a></li>
+        <li><a href="../tlc/">TLC backend</a></li>
+        <li><a href="../options/">Options and results</a></li>
+        <li><a href="../errors/">Errors</a></li>
+        
+      </ul>
+      
+      <p class="sec">Reference</p>
+      <ul>
+        <li><a href="../limits/">What a pass means</a></li>
+        <li><a href="../how-it-works/">How it works</a></li>
+        
+      </ul>
+      
+    </details>
+  </aside>
+  <main class="doc">
+    <h1>What Go it understands</h1>
+    <p class="lede">The subset of Go that gotlaplus check translates, how each part is modelled, and what it refuses.</p>
+    <p><code>gotlaplus check</code> translates a subset of Go. When it meets something outside the subset it stops with the file and line and checks nothing:</p>
+<pre><code>cache.go:3:5: cannot translate the type map[string]bool
+</code></pre>
+<p>It never skips a construct silently.</p>
+<h2 id="understood">Understood</h2>
+<table>
+<thead>
+<tr>
+<th>Go</th>
+<th>How it is modelled</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>int</code> and the sized integer types</td>
+<td>Mathematical integers. They do not overflow.</td>
+</tr>
+<tr>
+<td><code>bool</code>, <code>string</code></td>
+<td>As in Go. Strings can be compared and concatenated, not indexed.</td>
+</tr>
+<tr>
+<td>Structs, arrays</td>
+<td>Values, copied on assignment.</td>
+</tr>
+<tr>
+<td>Slices</td>
+<td>Values. <code>append</code>, <code>len</code>, indexing and <code>s[a:b]</code> work, but two slices never share a backing array.</td>
+</tr>
+<tr>
+<td>Pointers, <code>&amp;x</code>, <code>new</code>, <code>&amp;T{...}</code></td>
+<td>Pointers into a heap. A nil dereference is a panic.</td>
+</tr>
+<tr>
+<td>Functions, methods, multiple results, named results</td>
+<td>Calls with a stack, as in Go.</td>
+</tr>
+<tr>
+<td><code>defer</code></td>
+<td>Runs when the function returns, last one first.</td>
+</tr>
+<tr>
+<td><code>go f(x)</code>, <code>go func() { ... }()</code></td>
+<td>A new goroutine. A closure shares the variables it captures.</td>
+</tr>
+<tr>
+<td>Loop variables</td>
+<td>One per iteration, as Go 1.22 specifies.</td>
+</tr>
+<tr>
+<td>Channels, <code>make(chan T, n)</code>, send, receive, <code>close</code>, <code>range</code></td>
+<td>Buffered and unbuffered. Send on a closed channel and closing twice are panics.</td>
+</tr>
+<tr>
+<td><code>select</code>, with or without <code>default</code></td>
+<td>Any ready case can be taken.</td>
+</tr>
+<tr>
+<td><code>&lt;-time.After(d)</code> as a <code>select</code> case</td>
+<td>A timeout that can fire at any moment.</td>
+</tr>
+<tr>
+<td><code>sync.Mutex</code>, <code>sync.RWMutex</code></td>
+<td>A waiting writer blocks new readers, as in Go.</td>
+</tr>
+<tr>
+<td><code>sync.WaitGroup</code>, <code>sync.Once</code>, <code>sync.Cond</code></td>
+<td><code>Signal</code> wakes any one waiter. A negative counter is a panic.</td>
+</tr>
+<tr>
+<td><code>if</code>, <code>for</code>, <code>range</code> over an integer, slice, array or channel, <code>switch</code>, labelled <code>break</code> and <code>continue</code></td>
+<td>As in Go.</td>
+</tr>
+<tr>
+<td><code>panic(&quot;...&quot;)</code>, <code>panic(fmt.Sprintf(...))</code></td>
+<td>A violation.</td>
+</tr>
+<tr>
+<td><code>math/rand.Intn(n)</code></td>
+<td>Any of <code>0</code> to <code>n-1</code>: every value is tried.</td>
+</tr>
+<tr>
+<td><code>fmt.Println</code> and friends, <code>log.Print*</code>, <code>time.Sleep</code></td>
+<td>Ignored.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="refused">Refused</h2>
+<ul>
+<li>Maps.</li>
+<li>Interfaces, including <code>error</code>, and type switches.</li>
+<li>Function values, and closures other than <code>go func() { ... }()</code>, <code>defer func() { ... }()</code> and the argument of <code>sync.Once.Do</code>.</li>
+<li>Floating-point numbers.</li>
+<li>Generics.</li>
+<li><code>recover</code>, <code>goto</code>, <code>fallthrough</code>.</li>
+<li><code>context</code>, <code>sync/atomic</code>, <code>sync.Map</code>, <code>sync.Pool</code>, timers and tickers.</li>
+<li>Calls into any package other than the ones listed above.</li>
+<li>Embedded struct fields.</li>
+</ul>
+<p>If your code uses one of these, the options today are to write a small file that keeps the goroutines, locks and channels and leaves the rest out, or to write the model with the <a href="../getting-started/">Go library</a>, which runs real Go and has none of these limits.</p>
+<h2 id="which-steps-can-interleave">Which steps can interleave</h2>
+<p>A statement that reads or writes memory another goroutine can reach, or that uses a lock, a <code>WaitGroup</code>, a <code>Once</code>, a <code>Cond</code> or a channel, is a point where another goroutine can run. Everything else, such as arithmetic on local variables, runs straight through.</p>
+<p>A read and a write of shared memory are always separate steps. <code>count++</code> on a shared <code>count</code> is a read followed by a write, and another goroutine can run in between. That is how lost updates are found.</p>
+<h2 id="what-is-not-modelled">What is not modelled</h2>
+<ul>
+<li><strong>Data races as such.</strong> Two goroutines touching the same variable without a lock are explored in every order, but that alone is not reported. It is reported when it leads to a panic, a deadlock or a broken rule.</li>
+<li><strong>Time.</strong> There is no clock. A timeout can fire at any moment and a sleep takes no time.</li>
+<li><strong>Program exit.</strong> Goroutines keep running after <code>main</code> returns, so that one stuck for ever can be reported as a leak.</li>
+<li><strong>Weak memory.</strong> Every read sees the latest write.</li>
+</ul>
+
+    <nav class="pager">
+      <a class="prev" href="../check/"><small>Previous</small>Check a Go file</a>
+      <a class="next" href="../agents/"><small>Next</small>With a coding agent</a>
+    </nav>
+  </main>
+</div>
+
+<footer class="foot">
+  <span>MIT licensed. <a href="https://github.com/cB-Sigma/gotlaplus">Source on GitHub</a>.</span>
+  <span><a href="../llms.txt">Docs as plain text</a></span>
+</footer>
+<script>
+
+if (window.matchMedia("(max-width: 860px)").matches) {
+  var d = document.querySelector(".side details");
+  if (d) d.removeAttribute("open");
+}
+</script>
+</body>
+</html>

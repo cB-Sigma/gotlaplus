@@ -1,7 +1,7 @@
 title: Examples
 summary: Five small models, each with a broken variant and a fixed one. All of them live in the repository and run with go test ./examples/...
-section: Guide
-order: 5
+section: Go library
+order: 8
 ---
 Each example is a package under [`examples/`](https://github.com/cB-Sigma/gotlaplus/tree/main/examples). Its tests check that the broken variant fails in the expected way and that the fixed one passes.
 

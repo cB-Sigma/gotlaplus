@@ -1,7 +1,7 @@
 title: Properties
 summary: What the checker verifies: invariants, assertions, deadlock and panics.
-section: Guide
-order: 3
+section: Go library
+order: 6
 ---
 ## Invariants
 

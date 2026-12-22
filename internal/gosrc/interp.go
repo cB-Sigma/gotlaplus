@@ -1,0 +1,975 @@
+package gosrc
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
+
+type deferred struct {
+	fn   string
+	args []Value
+}
+
+type frame struct {
+	fn     *Func
+	pc     int // index into fn.Instrs, or -1 while returning
+	locals map[string]Value
+	defers []deferred
+	ret    []Value
+}
+
+type goroutine struct {
+	id    string
+	stack []*frame
+	n     int     // heap objects and channels created so far
+	kids  int     // goroutines started so far
+	ret   []Value // results of the call that just returned
+	panic string  // set once it has panicked
+}
+
+type chanState struct {
+	cap    int
+	buf    Seq
+	closed bool
+}
+
+// State is one snapshot of the program.
+type State struct {
+	globals map[string]Value
+	heap    map[string]Value
+	chans   map[string]chanState
+	gs      map[string]*goroutine
+}
+
+func (s *State) clone() *State {
+	c := &State{globals: make(map[string]Value, len(s.globals)), heap: make(map[string]Value, len(s.heap)),
+		chans: make(map[string]chanState, len(s.chans)), gs: make(map[string]*goroutine, len(s.gs))}
+	for k, v := range s.globals {
+		c.globals[k] = v
+	}
+	for k, v := range s.heap {
+		c.heap[k] = v
+	}
+	for k, v := range s.chans {
+		c.chans[k] = v
+	}
+	for k, v := range s.gs {
+		c.gs[k] = v
+	}
+	return c
+}
+
+// own returns a goroutine of s that is safe to modify, with its top frame.
+func (s *State) own(id string) (*goroutine, *frame) {
+	g := *s.gs[id]
+	g.stack = append([]*frame(nil), g.stack...)
+	top := *g.stack[len(g.stack)-1]
+	top.locals = make(map[string]Value, len(top.locals))
+	for k, v := range g.stack[len(g.stack)-1].locals {
+		top.locals[k] = v
+	}
+	g.stack[len(g.stack)-1] = &top
+	s.gs[id] = &g
+	return &g, &top
+}
+
+func (s *State) key(p *Program) string {
+	var b strings.Builder
+	for _, g := range p.Globals {
+		encode(&b, s.globals[g.Name])
+		b.WriteByte(';')
+	}
+	b.WriteByte('|')
+	for _, id := range sortedKeys(s.heap) {
+		b.WriteString(id)
+		b.WriteByte('=')
+		encode(&b, s.heap[id])
+	}
+	b.WriteByte('|')
+	for _, id := range sortedKeys(s.chans) {
+		c := s.chans[id]
+		fmt.Fprintf(&b, "%s=%d,%v,", id, c.cap, c.closed)
+		encode(&b, c.buf)
+	}
+	b.WriteByte('|')
+	for _, id := range sortedKeys(s.gs) {
+		g := s.gs[id]
+		fmt.Fprintf(&b, "%s:%d:%d:%v", id, g.n, g.kids, g.panic != "")
+		encode(&b, Seq(g.ret))
+		for _, f := range g.stack {
+			fmt.Fprintf(&b, "<%s@%d", f.fn.Name, f.pc)
+			for _, l := range f.fn.Locals {
+				encode(&b, f.locals[l.Name])
+				b.WriteByte(',')
+			}
+			for _, d := range f.defers {
+				b.WriteString(d.fn)
+				encode(&b, Seq(d.args))
+			}
+			b.WriteByte('^')
+			encode(&b, Seq(f.ret))
+			b.WriteByte('>')
+		}
+		b.WriteByte(';')
+	}
+	return b.String()
+}
+
+// Step describes one transition, for traces.
+type Step struct {
+	G       string // goroutine ID
+	Label   string
+	Line    int
+	File    string
+	Src     string
+	Note    string // what happened, when the source line alone does not say
+	Partner string // the other goroutine of an unbuffered channel hand-off
+}
+
+type succ struct {
+	s    *State
+	step Step
+}
+
+// Machine runs a Program.
+type Machine struct {
+	P    *Program
+	init *State
+}
+
+func (m *Machine) newFrame(fn string, args []Value) *frame {
+	f := m.P.Funcs[fn]
+	if f == nil {
+		panic("gosrc: no function " + fn)
+	}
+	fr := &frame{fn: f, locals: make(map[string]Value, len(f.Locals))}
+	for _, l := range f.Locals {
+		fr.locals[l.Name] = l.Zero
+	}
+	for i, p := range f.Params {
+		fr.locals[p] = args[i]
+	}
+	return fr
+}
+
+// Initial runs the package's initialisers and returns the first state.
+func (m *Machine) Initial() (*State, error) {
+	if m.init != nil {
+		return m.init.clone(), nil
+	}
+	s := &State{globals: map[string]Value{}, heap: map[string]Value{}, chans: map[string]chanState{}, gs: map[string]*goroutine{}}
+	for _, g := range m.P.Globals {
+		s.globals[g.Name] = g.Init
+	}
+	for id, v := range m.P.Heap {
+		s.heap[id] = v
+	}
+	s.gs["0"] = &goroutine{id: "0", stack: []*frame{m.newFrame("$init", nil)}}
+	n := 0
+	for steps := 0; s.gs["0"] != nil; steps++ {
+		n = s.gs["0"].n
+		next := m.successors(s)
+		if len(next) == 0 {
+			return nil, fmt.Errorf("package initialisation blocks for ever")
+		}
+		s = next[0].s
+		if g := s.gs["0"]; g != nil && g.panic != "" {
+			return nil, fmt.Errorf("package initialisation panics: %s", g.panic)
+		}
+		if steps > 1_000_000 {
+			return nil, fmt.Errorf("package initialisation does not finish")
+		}
+		if len(s.gs) > 1 {
+			return nil, fmt.Errorf("package initialisation starts goroutines, which is not supported")
+		}
+	}
+	// Freeze what initialisation built as the program's starting point.
+	for _, g := range m.P.Globals {
+		g.Init = s.globals[g.Name]
+	}
+	m.P.Heap = s.heap
+	m.P.Chans = s.chans
+	if m.P.API {
+		for i := 0; i < m.P.Callers; i++ {
+			id := fmt.Sprint(i)
+			s.gs[id] = &goroutine{id: id, stack: []*frame{m.newFrame("$caller", nil)}}
+		}
+		s.gs["0"].n = n
+	} else {
+		s.gs["0"] = &goroutine{id: "0", n: n, stack: []*frame{m.newFrame("main", nil)}}
+	}
+	m.P.MainN = n
+	m.init = s
+	return s.clone(), nil
+}
+
+// ---- evaluation ----
+
+type env struct {
+	s *State
+	f *frame
+}
+
+func (e env) eval(x Expr) Value {
+	switch x := x.(type) {
+	case Const:
+		return x.V
+	case Local:
+		v, ok := e.f.locals[x.Name]
+		if !ok {
+			panic("gosrc: no local " + x.Name)
+		}
+		return v
+	case Bin:
+		switch x.Op {
+		case "&&":
+			return e.eval(x.X).(bool) && e.eval(x.Y).(bool)
+		case "||":
+			return e.eval(x.X).(bool) || e.eval(x.Y).(bool)
+		case "==":
+			return valuesEqual(e.eval(x.X), e.eval(x.Y))
+		case "!=":
+			return !valuesEqual(e.eval(x.X), e.eval(x.Y))
+		case "++":
+			return e.eval(x.X).(string) + e.eval(x.Y).(string)
+		}
+		a, b := e.eval(x.X), e.eval(x.Y)
+		if as, ok := a.(string); ok {
+			bs := b.(string)
+			switch x.Op {
+			case "<":
+				return as < bs
+			case "<=":
+				return as <= bs
+			case ">":
+				return as > bs
+			case ">=":
+				return as >= bs
+			}
+		}
+		ai, bi := a.(int), b.(int)
+		switch x.Op {
+		case "+":
+			return ai + bi
+		case "-":
+			return ai - bi
+		case "*":
+			return ai * bi
+		case "/":
+			return ai / bi
+		case "%":
+			return ai % bi
+		case "<":
+			return ai < bi
+		case "<=":
+			return ai <= bi
+		case ">":
+			return ai > bi
+		case ">=":
+			return ai >= bi
+		}
+	case Un:
+		if x.Op == "!" {
+			return !e.eval(x.X).(bool)
+		}
+		return -e.eval(x.X).(int)
+	case Field:
+		return e.eval(x.X).(Rec).get(x.Name)
+	case Index:
+		return e.eval(x.X).(Seq)[e.eval(x.I).(int)]
+	case Len:
+		return len(e.eval(x.X).(Seq))
+	case Append:
+		out := append(Seq(nil), e.eval(x.X).(Seq)...)
+		for _, el := range x.Elems {
+			out = append(out, e.eval(el))
+		}
+		return out
+	case Concat:
+		return append(append(Seq(nil), e.eval(x.X).(Seq)...), e.eval(x.Y).(Seq)...)
+	case Slice:
+		s := e.eval(x.X).(Seq)
+		lo, hi := 0, len(s)
+		if x.Lo != nil {
+			lo = e.eval(x.Lo).(int)
+		}
+		if x.Hi != nil {
+			hi = e.eval(x.Hi).(int)
+		}
+		return append(Seq(nil), s[lo:hi]...)
+	case MkRec:
+		r := Rec{Keys: x.Keys, Vals: make([]Value, len(x.Vals))}
+		for i, v := range x.Vals {
+			r.Vals[i] = e.eval(v)
+		}
+		return r
+	case MkSeq:
+		s := make(Seq, len(x.Elems))
+		for i, v := range x.Elems {
+			s[i] = e.eval(v)
+		}
+		return s
+	case Repeat:
+		n := e.eval(x.N).(int)
+		if n < 0 {
+			panic(runtimeError("makeslice: len out of range"))
+		}
+		s := make(Seq, n)
+		v := e.eval(x.V)
+		for i := range s {
+			s[i] = v
+		}
+		return s
+	case With:
+		return putPath(e.eval(x.X), e.path(x.Path), e.eval(x.V))
+	case PtrAdd:
+		p := e.eval(x.X).(Ptr)
+		return Ptr{ID: p.ID, Path: append(append([]any(nil), p.Path...), e.path(x.Path)...)}
+	case Sprintf:
+		args := make([]any, len(x.Args))
+		for i, a := range x.Args {
+			args[i] = e.eval(a)
+		}
+		return fmt.Sprintf(x.Format, args...)
+	case Read:
+		return e.read(x.Loc)
+	}
+	panic(fmt.Sprintf("gosrc: cannot evaluate %T", x))
+}
+
+func (e env) path(p []PathElem) []any {
+	out := make([]any, len(p))
+	for i, el := range p {
+		if el.Field != "" {
+			out[i] = el.Field
+		} else {
+			out[i] = e.eval(el.Index).(int)
+		}
+	}
+	return out
+}
+
+func getPath(v Value, path []any) Value {
+	for _, p := range path {
+		switch p := p.(type) {
+		case string:
+			v = v.(Rec).get(p)
+		case int:
+			v = v.(Seq)[p]
+		}
+	}
+	return v
+}
+
+func putPath(v Value, path []any, x Value) Value {
+	if len(path) == 0 {
+		return x
+	}
+	switch p := path[0].(type) {
+	case string:
+		r := v.(Rec)
+		return r.with(p, putPath(r.get(p), path[1:], x))
+	case int:
+		s := append(Seq(nil), v.(Seq)...)
+		s[p] = putPath(s[p], path[1:], x)
+		return s
+	}
+	panic("gosrc: bad path")
+}
+
+func (e env) read(l *Loc) Value {
+	path := e.path(l.Path)
+	switch l.Kind {
+	case LGlobal:
+		return getPath(e.s.globals[l.Name], path)
+	case LLocal:
+		return getPath(e.f.locals[l.Name], path)
+	}
+	p := e.eval(l.Ptr).(Ptr)
+	return getPath(e.s.heap[p.ID], append(append([]any(nil), p.Path...), path...))
+}
+
+func (e env) write(l *Loc, v Value) {
+	path := e.path(l.Path)
+	switch l.Kind {
+	case LGlobal:
+		e.s.globals[l.Name] = putPath(e.s.globals[l.Name], path, v)
+	case LLocal:
+		e.f.locals[l.Name] = putPath(e.f.locals[l.Name], path, v)
+	default:
+		p := e.eval(l.Ptr).(Ptr)
+		e.s.heap[p.ID] = putPath(e.s.heap[p.ID], append(append([]any(nil), p.Path...), path...), v)
+	}
+}
+
+// ---- stepping ----
+
+func (m *Machine) instr(g *goroutine) *Instr {
+	top := g.stack[len(g.stack)-1]
+	if top.pc < 0 {
+		return nil
+	}
+	return top.fn.Instrs[top.pc]
+}
+
+func (m *Machine) local(g *goroutine) bool {
+	if g.panic != "" {
+		return false
+	}
+	in := m.instr(g)
+	return in == nil || !in.Visible()
+}
+
+// successors returns every state reachable in one step. A goroutine whose
+// next step is invisible to the others always goes first, alone: such steps
+// commute with everything, so nothing is lost and far fewer states are
+// visited.
+func (m *Machine) successors(s *State) []succ {
+	ids := sortedKeys(s.gs)
+	sort.Slice(ids, func(i, j int) bool { return idLess(ids[i], ids[j]) })
+	for _, id := range ids {
+		if m.local(s.gs[id]) {
+			return m.stepLocal(s, id)
+		}
+	}
+	var out []succ
+	for _, id := range ids {
+		if s.gs[id].panic == "" {
+			out = append(out, m.stepVisible(s, id, ids)...)
+		}
+	}
+	return out
+}
+
+func (m *Machine) describe(g *goroutine, in *Instr, note string) Step {
+	st := Step{G: g.id, Note: note}
+	if in != nil {
+		st.Label, st.Line, st.File, st.Src = in.Label, in.Pos.Line, in.Pos.Filename, in.Src
+	}
+	return st
+}
+
+// guarded runs body on a copy of s for goroutine id. A failed check or a
+// runtime error in body becomes a panic of that goroutine.
+func (m *Machine) guarded(s *State, id string, in *Instr, body func(ns *State, g *goroutine, f *frame, e env) string) succ {
+	ns := s.clone()
+	g, f := ns.own(id)
+	e := env{ns, f}
+	note := ""
+	fail := func(msg string) succ {
+		ns := s.clone()
+		g, _ := ns.own(id)
+		g.panic = msg
+		return succ{ns, m.describe(g, in, "panic: "+msg)}
+	}
+	var failed *succ
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				if re, ok := r.(runtimeError); ok {
+					out := fail("runtime error: " + string(re))
+					failed = &out
+					return
+				}
+				panic(r)
+			}
+		}()
+		for _, c := range in.Checks {
+			if !e.eval(c.Cond).(bool) {
+				out := fail("runtime error: " + c.Msg)
+				failed = &out
+				return
+			}
+		}
+		note = body(ns, g, f, e)
+	}()
+	if failed != nil {
+		return *failed
+	}
+	if strings.HasPrefix(note, "panic: ") {
+		return fail(strings.TrimPrefix(note, "panic: "))
+	}
+	return succ{ns, m.describe(g, in, note)}
+}
+
+func (m *Machine) stepLocal(s *State, id string) []succ {
+	g0 := s.gs[id]
+	in := m.instr(g0)
+	if in == nil {
+		// Returning: run the next deferred call, or pop the frame.
+		ns := s.clone()
+		g, f := ns.own(id)
+		st := Step{G: id, Note: "return"}
+		if n := len(f.defers); n > 0 {
+			d := f.defers[n-1]
+			f.defers = f.defers[: n-1 : n-1]
+			g.stack = append(g.stack, m.newFrame(d.fn, d.args))
+			st.Note = "run deferred call"
+			return []succ{{ns, st}}
+		}
+		g.stack = g.stack[:len(g.stack)-1]
+		if len(g.stack) == 0 {
+			delete(ns.gs, id)
+			st.Note = "goroutine ends"
+			return []succ{{ns, st}}
+		}
+		g.ret = f.ret
+		return []succ{{ns, st}}
+	}
+	return []succ{m.guarded(s, id, in, m.simple(in))}
+}
+
+// simple executes an instruction that has one outcome and cannot block.
+func (m *Machine) simple(in *Instr) func(ns *State, g *goroutine, f *frame, e env) string {
+	return func(ns *State, g *goroutine, f *frame, e env) string {
+		f.pc = in.Next
+		switch in.Op {
+		case OpAssign:
+			f.locals[in.Dst] = e.eval(in.X)
+		case OpLoad:
+			f.locals[in.Dst] = e.read(in.Loc)
+		case OpStore:
+			e.write(in.Loc, e.eval(in.X))
+		case OpJump:
+		case OpIf:
+			if !e.eval(in.X).(bool) {
+				f.pc = in.Else
+			}
+		case OpCall:
+			args := make([]Value, len(in.Args))
+			for i, a := range in.Args {
+				args[i] = e.eval(a)
+			}
+			g.stack = append(g.stack, m.newFrame(in.Fn, args))
+		case OpResults:
+			for i, dst := range in.Rets {
+				f.locals[dst] = g.ret[i]
+			}
+			g.ret = nil
+		case OpRet:
+			f.ret = make([]Value, len(in.Args))
+			for i, a := range in.Args {
+				f.ret[i] = e.eval(a)
+			}
+			f.pc = -1
+		case OpGo:
+			args := make([]Value, len(in.Args))
+			for i, a := range in.Args {
+				args[i] = e.eval(a)
+			}
+			g.kids++
+			child := fmt.Sprintf("%s.%d", g.id, g.kids)
+			ns.gs[child] = &goroutine{id: child, stack: []*frame{m.newFrame(in.Fn, args)}}
+			return "start " + goroutineName(m.P, child)
+		case OpDefer:
+			args := make([]Value, len(in.Args))
+			for i, a := range in.Args {
+				args[i] = e.eval(a)
+			}
+			f.defers = append(f.defers[:len(f.defers):len(f.defers)], deferred{in.Fn, args})
+		case OpNew:
+			g.n++
+			oid := fmt.Sprintf("%s.%d", g.id, g.n)
+			ns.heap[oid] = e.eval(in.X)
+			f.locals[in.Dst] = Ptr{ID: oid}
+		case OpMakeChan:
+			n := e.eval(in.X).(int)
+			g.n++
+			cid := fmt.Sprintf("%s.%d", g.id, g.n)
+			ns.chans[cid] = chanState{cap: n, buf: Seq{}}
+			f.locals[in.Dst] = Chan{cid}
+		case OpPanic:
+			return "panic: " + fmt.Sprint(e.eval(in.X))
+		default:
+			panic(fmt.Sprintf("gosrc: op %d is not local", in.Op))
+		}
+		return ""
+	}
+}
+
+func hasWaiter(ws Seq, id string) bool {
+	for _, w := range ws {
+		if string(w.(GID)) == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Machine) stepVisible(s *State, id string, ids []string) []succ {
+	g0 := s.gs[id]
+	f0 := g0.stack[len(g0.stack)-1]
+	in := m.instr(g0)
+	e0 := env{s, f0}
+	one := func(body func(ns *State, g *goroutine, f *frame, e env) string) []succ {
+		return []succ{m.guarded(s, id, in, func(ns *State, g *goroutine, f *frame, e env) string {
+			f.pc = in.Next
+			return body(ns, g, f, e)
+		})}
+	}
+	// peek evaluates against the current state; a failing check means the
+	// step is a panic, which guarded reports.
+	checksPass := func() (ok bool) {
+		defer func() {
+			if r := recover(); r != nil {
+				if _, isRT := r.(runtimeError); isRT {
+					ok = false
+					return
+				}
+				panic(r)
+			}
+		}()
+		for _, c := range in.Checks {
+			if !e0.eval(c.Cond).(bool) {
+				return false
+			}
+		}
+		return true
+	}
+	if in.Op != OpSelect && in.Op != OpPick && !checksPass() {
+		return one(func(*State, *goroutine, *frame, env) string { return "" })
+	}
+	switch in.Op {
+	case OpLoad, OpStore, OpAssign, OpIf:
+		return []succ{m.guarded(s, id, in, m.simple(in))}
+	case OpChoose:
+		n := e0.eval(in.X).(int)
+		var out []succ
+		for i := 0; i < n; i++ {
+			out = append(out, m.guarded(s, id, in, func(ns *State, g *goroutine, f *frame, e env) string {
+				f.pc = in.Next
+				f.locals[in.Dst] = i
+				return fmt.Sprintf("chose %d", i)
+			}))
+		}
+		return out
+	case OpPick:
+		var out []succ
+		for _, alt := range in.Alts {
+			out = append(out, m.guarded(s, id, in, func(ns *State, g *goroutine, f *frame, e env) string {
+				g.stack = append(g.stack, m.newFrame(alt.Fn, alt.Args))
+				return "call " + altString(alt)
+			}))
+		}
+		return out
+	case OpLock:
+		cur := e0.read(in.Loc)
+		if rw, ok := cur.(Rec); ok {
+			if rw.get("w").(bool) || rw.get("r").(int) > 0 {
+				return nil
+			}
+			return one(func(ns *State, g *goroutine, f *frame, e env) string {
+				e.write(in.Loc, rw.with("w", true).with("want", rw.get("want").(int)-1))
+				return ""
+			})
+		}
+		if cur.(bool) {
+			return nil
+		}
+		return one(func(ns *State, g *goroutine, f *frame, e env) string {
+			e.write(in.Loc, true)
+			return ""
+		})
+	case OpUnlock:
+		return one(func(ns *State, g *goroutine, f *frame, e env) string {
+			cur := e.read(in.Loc)
+			if rw, ok := cur.(Rec); ok {
+				if !rw.get("w").(bool) {
+					return "panic: sync: Unlock of unlocked RWMutex"
+				}
+				e.write(in.Loc, rw.with("w", false))
+				return ""
+			}
+			if !cur.(bool) {
+				return "panic: sync: unlock of unlocked mutex"
+			}
+			e.write(in.Loc, false)
+			return ""
+		})
+	case OpWLockWant:
+		return one(func(ns *State, g *goroutine, f *frame, e env) string {
+			rw := e.read(in.Loc).(Rec)
+			e.write(in.Loc, rw.with("want", rw.get("want").(int)+1))
+			return ""
+		})
+	case OpRLock:
+		rw := e0.read(in.Loc).(Rec)
+		if rw.get("w").(bool) || rw.get("want").(int) > 0 {
+			return nil
+		}
+		return one(func(ns *State, g *goroutine, f *frame, e env) string {
+			e.write(in.Loc, rw.with("r", rw.get("r").(int)+1))
+			return ""
+		})
+	case OpRUnlock:
+		return one(func(ns *State, g *goroutine, f *frame, e env) string {
+			rw := e.read(in.Loc).(Rec)
+			if rw.get("r").(int) == 0 {
+				return "panic: sync: RUnlock of unlocked RWMutex"
+			}
+			e.write(in.Loc, rw.with("r", rw.get("r").(int)-1))
+			return ""
+		})
+	case OpWgAdd:
+		return one(func(ns *State, g *goroutine, f *frame, e env) string {
+			n := e.read(in.Loc).(int) + e.eval(in.X).(int)
+			if n < 0 {
+				return "panic: sync: negative WaitGroup counter"
+			}
+			e.write(in.Loc, n)
+			return ""
+		})
+	case OpWgWait:
+		if e0.read(in.Loc).(int) != 0 {
+			return nil
+		}
+		return one(func(*State, *goroutine, *frame, env) string { return "" })
+	case OpCondWait1:
+		return one(func(ns *State, g *goroutine, f *frame, e env) string {
+			c := e.read(in.Loc).(Rec)
+			mu := &Loc{Kind: LPtr, Ptr: Const{c.get("L")}}
+			if !e.read(mu).(bool) {
+				return "panic: sync: unlock of unlocked mutex"
+			}
+			e.write(mu, false)
+			e.write(in.Loc, c.with("waiters", append(append(Seq(nil), c.get("waiters").(Seq)...), GID(g.id))))
+			return ""
+		})
+	case OpCondWait2:
+		c := e0.read(in.Loc).(Rec)
+		mu := &Loc{Kind: LPtr, Ptr: Const{c.get("L")}}
+		if hasWaiter(c.get("waiters").(Seq), id) || e0.read(mu).(bool) {
+			return nil
+		}
+		return one(func(ns *State, g *goroutine, f *frame, e env) string {
+			e.write(mu, true)
+			return ""
+		})
+	case OpSignal:
+		c := e0.read(in.Loc).(Rec)
+		ws := c.get("waiters").(Seq)
+		if len(ws) == 0 {
+			return one(func(*State, *goroutine, *frame, env) string { return "nobody is waiting" })
+		}
+		var out []succ
+		for i := range ws {
+			out = append(out, m.guarded(s, id, in, func(ns *State, g *goroutine, f *frame, e env) string {
+				f.pc = in.Next
+				rest := append(append(Seq(nil), ws[:i]...), ws[i+1:]...)
+				e.write(in.Loc, c.with("waiters", rest))
+				return "wake " + goroutineName(m.P, string(ws[i].(GID)))
+			}))
+		}
+		return out
+	case OpBroadcast:
+		return one(func(ns *State, g *goroutine, f *frame, e env) string {
+			e.write(in.Loc, e.read(in.Loc).(Rec).with("waiters", Seq{}))
+			return ""
+		})
+	case OpOnceEnter:
+		switch e0.read(in.Loc).(int) {
+		case 1:
+			return nil
+		case 0:
+			return one(func(ns *State, g *goroutine, f *frame, e env) string {
+				e.write(in.Loc, 1)
+				f.locals[in.Dst] = true
+				return ""
+			})
+		}
+		return one(func(ns *State, g *goroutine, f *frame, e env) string {
+			f.locals[in.Dst] = false
+			return ""
+		})
+	case OpOnceLeave:
+		return one(func(ns *State, g *goroutine, f *frame, e env) string {
+			e.write(in.Loc, 2)
+			return ""
+		})
+	case OpClose:
+		return one(func(ns *State, g *goroutine, f *frame, e env) string {
+			ch := e.eval(in.X).(Chan)
+			if ch.ID == "" {
+				return "panic: close of nil channel"
+			}
+			c := ns.chans[ch.ID]
+			if c.closed {
+				return "panic: close of closed channel"
+			}
+			c.closed = true
+			ns.chans[ch.ID] = c
+			return ""
+		})
+	case OpSelect:
+		return m.stepSelect(s, id, ids, in, e0)
+	}
+	panic(fmt.Sprintf("gosrc: op %d is not handled", in.Op))
+}
+
+func (m *Machine) stepSelect(s *State, id string, ids []string, in *Instr, e0 env) []succ {
+	var out []succ
+	for ci, c := range in.Cases {
+		if c.Timeout {
+			out = append(out, m.guarded(s, id, in, func(ns *State, g *goroutine, f *frame, e env) string {
+				f.pc = c.Next
+				return "the timeout fires"
+			}))
+			continue
+		}
+		ch := e0.eval(c.Ch).(Chan)
+		if ch.ID == "" {
+			continue // a nil channel never communicates
+		}
+		cs := s.chans[ch.ID]
+		if c.Send {
+			if cs.closed {
+				out = append(out, m.guarded(s, id, in, func(*State, *goroutine, *frame, env) string { return "panic: send on closed channel" }))
+				continue
+			}
+			if len(cs.buf) < cs.cap {
+				out = append(out, m.guarded(s, id, in, func(ns *State, g *goroutine, f *frame, e env) string {
+					f.pc = c.Next
+					c2 := ns.chans[ch.ID]
+					c2.buf = append(append(Seq(nil), c2.buf...), e.eval(c.Val))
+					ns.chans[ch.ID] = c2
+					return ""
+				}))
+				continue
+			}
+			if cs.cap > 0 {
+				continue
+			}
+			// Unbuffered: hand over to any goroutine ready to receive.
+			for _, other := range ids {
+				h := s.gs[other]
+				if other == id || h.panic != "" {
+					continue
+				}
+				hin := m.instr(h)
+				if hin == nil || hin.Op != OpSelect {
+					continue
+				}
+				he := env{s, h.stack[len(h.stack)-1]}
+				for _, rc := range hin.Cases {
+					if rc.Send || rc.Timeout || he.eval(rc.Ch).(Chan).ID != ch.ID {
+						continue
+					}
+					su := m.guarded(s, id, in, func(ns *State, g *goroutine, f *frame, e env) string {
+						f.pc = c.Next
+						v := e.eval(c.Val)
+						_, hf := ns.own(other)
+						hf.pc = rc.Next
+						if rc.Dst != "" {
+							hf.locals[rc.Dst] = v
+						}
+						if rc.Ok != "" {
+							hf.locals[rc.Ok] = true
+						}
+						return ""
+					})
+					su.step.Partner = other
+					out = append(out, su)
+					break // a goroutine receives through its first matching case
+				}
+			}
+			continue
+		}
+		// Receive.
+		_ = ci
+		if len(cs.buf) > 0 {
+			out = append(out, m.guarded(s, id, in, func(ns *State, g *goroutine, f *frame, e env) string {
+				f.pc = c.Next
+				c2 := ns.chans[ch.ID]
+				if c.Dst != "" {
+					f.locals[c.Dst] = c2.buf[0]
+				}
+				if c.Ok != "" {
+					f.locals[c.Ok] = true
+				}
+				c2.buf = append(Seq(nil), c2.buf[1:]...)
+				ns.chans[ch.ID] = c2
+				return ""
+			}))
+			continue
+		}
+		if cs.closed {
+			out = append(out, m.guarded(s, id, in, func(ns *State, g *goroutine, f *frame, e env) string {
+				f.pc = c.Next
+				if c.Dst != "" {
+					f.locals[c.Dst] = c.Zero
+				}
+				if c.Ok != "" {
+					f.locals[c.Ok] = false
+				}
+				return "the channel is closed"
+			}))
+		}
+	}
+	if in.Else >= 0 && len(out) == 0 && !m.canReceiveFromSender(s, id, ids, in, e0) {
+		out = append(out, m.guarded(s, id, in, func(ns *State, g *goroutine, f *frame, e env) string {
+			f.pc = in.Else
+			return "nothing is ready: default"
+		}))
+	}
+	return out
+}
+
+// canReceiveFromSender reports whether one of the select's receive cases
+// has a sender waiting on an unbuffered channel. That hand-off is generated
+// from the sender's side, but it still means the select is not idle.
+func (m *Machine) canReceiveFromSender(s *State, id string, ids []string, in *Instr, e0 env) bool {
+	for _, c := range in.Cases {
+		if c.Send || c.Timeout {
+			continue
+		}
+		ch := e0.eval(c.Ch).(Chan)
+		if ch.ID == "" || s.chans[ch.ID].cap > 0 || s.chans[ch.ID].closed {
+			continue
+		}
+		for _, other := range ids {
+			h := s.gs[other]
+			if other == id || h.panic != "" {
+				continue
+			}
+			hin := m.instr(h)
+			if hin == nil || hin.Op != OpSelect {
+				continue
+			}
+			he := env{s, h.stack[len(h.stack)-1]}
+			for _, sc := range hin.Cases {
+				if sc.Send && he.eval(sc.Ch).(Chan).ID == ch.ID {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func altString(a Alt) string {
+	args := make([]string, len(a.Args))
+	for i, v := range a.Args {
+		args[i] = fmt.Sprintf("%#v", v)
+	}
+	return a.Fn + "(" + strings.Join(args, ", ") + ")"
+}
+
+// goroutineName is how traces refer to a goroutine.
+func goroutineName(p *Program, id string) string {
+	if p.API {
+		if !strings.Contains(id, ".") {
+			if p.Callers == 1 {
+				return "caller"
+			}
+			var n int
+			fmt.Sscan(id, &n)
+			return fmt.Sprintf("caller%d", n+1)
+		}
+		return "g" + id
+	}
+	if id == "0" {
+		return "main"
+	}
+	return "g" + strings.TrimPrefix(id, "0.")
+}

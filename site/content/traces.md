@@ -1,8 +1,8 @@
 title: Reading a trace and replaying it
 nav: Traces and replay
 summary: How to read a counterexample, rerun it deterministically, and keep it as a regression test.
-section: Guide
-order: 4
+section: Go library
+order: 7
 ---
 ## Anatomy of a trace
 

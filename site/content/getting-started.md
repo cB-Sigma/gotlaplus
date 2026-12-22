@@ -1,8 +1,11 @@
-title: Getting started
+title: The Go library
+nav: Getting started
 summary: Install the package, write a first test, watch it fail, fix it.
-section: Guide
-order: 1
+section: Go library
+order: 4
 ---
+This is the other way to use gotlaplus. Instead of handing a plain Go file to [`gotlaplus check`](../check/), you write the model as a Go test, with `tla.Mutex`, `tla.NewChan` and `tla.Go` in place of the real ones. The model is running Go code, so it can use maps, interfaces and anything else the translator refuses. The price is that you write it by hand.
+
 ## Install
 
 ```sh

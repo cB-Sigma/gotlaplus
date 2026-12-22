@@ -1,7 +1,7 @@
 title: Options and results
 summary: Every option, every environment variable, and the fields of a result.
-section: Reference
-order: 9
+section: Go library
+order: 11
 ---
 The full API with doc comments is on [pkg.go.dev](https://pkg.go.dev/github.com/cB-Sigma/gotlaplus/tla). This page is the short version.
 

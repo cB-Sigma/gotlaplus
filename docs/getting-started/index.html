@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Getting started · gotlaplus</title>
+<title>The Go library · gotlaplus</title>
 <meta name="description" content="Install the package, write a first test, watch it fail, fix it.">
 <link rel="stylesheet" href="../style.css">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c2410c'/%3E%3Cpath d='M9 22V10h14M16 10v12' stroke='%23fff' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
@@ -12,8 +12,8 @@
 <header class="top">
   <a class="brand" href="../"><span class="mark">⊤</span>gotlaplus</a>
   <nav>
-    <a href="../getting-started/">Docs</a>
-    <a href="../bugs/">Real bugs</a>
+    <a href="../check/">Docs</a>
+    <a href="../go-subset/">Supported Go</a>
     <a href="https://pkg.go.dev/github.com/cB-Sigma/gotlaplus/tla">API</a>
     <a href="https://github.com/cB-Sigma/gotlaplus">GitHub</a>
   </nav>
@@ -24,7 +24,15 @@
     <details open>
       <summary>Contents</summary>
       
-      <p class="sec">Guide</p>
+      <p class="sec">Check Go code</p>
+      <ul>
+        <li><a href="../check/">Check a Go file</a></li>
+        <li><a href="../go-subset/">What Go it understands</a></li>
+        <li><a href="../agents/">With a coding agent</a></li>
+        
+      </ul>
+      
+      <p class="sec">Go library</p>
       <ul>
         <li><a href="../getting-started/" aria-current="page">Getting started</a></li>
         <li><a href="../writing-models/">Writing models</a></li>
@@ -32,21 +40,15 @@
         <li><a href="../traces/">Traces and replay</a></li>
         <li><a href="../examples/">Examples</a></li>
         <li><a href="../bugs/">Real bugs</a></li>
-        <li><a href="../agents/">With a coding agent</a></li>
+        <li><a href="../tlc/">TLC backend</a></li>
+        <li><a href="../options/">Options and results</a></li>
+        <li><a href="../errors/">Errors</a></li>
         
       </ul>
       
       <p class="sec">Reference</p>
       <ul>
-        <li><a href="../tlc/">TLC backend</a></li>
-        <li><a href="../options/">Options and results</a></li>
-        <li><a href="../errors/">Errors</a></li>
         <li><a href="../limits/">What a pass means</a></li>
-        
-      </ul>
-      
-      <p class="sec">Internals</p>
-      <ul>
         <li><a href="../how-it-works/">How it works</a></li>
         
       </ul>
@@ -54,9 +56,10 @@
     </details>
   </aside>
   <main class="doc">
-    <h1>Getting started</h1>
+    <h1>The Go library</h1>
     <p class="lede">Install the package, write a first test, watch it fail, fix it.</p>
-    <h2 id="install">Install</h2>
+    <p>This is the other way to use gotlaplus. Instead of handing a plain Go file to <a href="../check/"><code>gotlaplus check</code></a>, you write the model as a Go test, with <code>tla.Mutex</code>, <code>tla.NewChan</code> and <code>tla.Go</code> in place of the real ones. The model is running Go code, so it can use maps, interfaces and anything else the translator refuses. The price is that you write it by hand.</p>
+<h2 id="install">Install</h2>
 <pre class="chroma"><code><span class="line"><span class="cl">go get github.com/cB-Sigma/gotlaplus
 </span></span></code></pre><p>You need Go 1.23 or newer. The checker is a library with no dependencies.</p>
 <h2 id="a-first-test">A first test</h2>
@@ -153,7 +156,7 @@
 <p>Next: <a href="../writing-models/">the primitives you can use in a model</a>.</p>
 
     <nav class="pager">
-      <span></span>
+      <a class="prev" href="../agents/"><small>Previous</small>With a coding agent</a>
       <a class="next" href="../writing-models/"><small>Next</small>Writing models</a>
     </nav>
   </main>

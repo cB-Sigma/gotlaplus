@@ -2,11 +2,7 @@ package tla
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/cB-Sigma/gotlaplus/internal/tlcjar"
 )
 
 type backend int
@@ -124,77 +122,12 @@ func (c *config) export(model func()) (*Spec, *Result) {
 // that a disagreement between the engines is actually detected.
 var mutateSpec func(string) string
 
-const (
-	tlcVersion = "1.7.4"
-	tlcURL     = "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar"
-	tlcSHA256  = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
-)
-
-func cachedJar() (string, error) {
-	dir, err := os.UserCacheDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "gotlaplus", "tla2tools-"+tlcVersion+".jar"), nil
-}
-
 func (c *config) findJar() (string, error) {
-	if c.jar != "" {
-		if _, err := os.Stat(c.jar); err != nil {
-			return "", fmt.Errorf("tla2tools.jar not found at %s (from tla.TLCJar): %v", c.jar, err)
-		}
-		return c.jar, nil
+	jar, err := tlcjar.Find(c.jar, "tla.TLCJar", false)
+	if err != nil && c.jar == "" && os.Getenv("GOTLA_TLA2TOOLS") == "" {
+		return "", fmt.Errorf("the TLC backend needs tla2tools.jar. Point GOTLA_TLA2TOOLS (or tla.TLCJar) at one, or set GOTLA_TLC_DOWNLOAD=1 to download TLA+ tools %s (%v)", tlcjar.Version, err)
 	}
-	if p := os.Getenv("GOTLA_TLA2TOOLS"); p != "" {
-		if _, err := os.Stat(p); err != nil {
-			return "", fmt.Errorf("tla2tools.jar not found at %s (from GOTLA_TLA2TOOLS): %v", p, err)
-		}
-		return p, nil
-	}
-	cache, err := cachedJar()
-	if err == nil {
-		if _, err := os.Stat(cache); err == nil {
-			return cache, nil
-		}
-	}
-	if os.Getenv("GOTLA_TLC_DOWNLOAD") != "1" {
-		return "", fmt.Errorf("the TLC backend needs tla2tools.jar. Point GOTLA_TLA2TOOLS (or tla.TLCJar) at one, or set GOTLA_TLC_DOWNLOAD=1 to download TLA+ tools %s into %s", tlcVersion, cache)
-	}
-	if err != nil {
-		return "", fmt.Errorf("cannot find a cache directory to download tla2tools.jar into: %v", err)
-	}
-	return cache, downloadJar(cache)
-}
-
-func downloadJar(dst string) error {
-	resp, err := http.Get(tlcURL)
-	if err != nil {
-		return fmt.Errorf("downloading %s: %v", tlcURL, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("downloading %s: %s", tlcURL, resp.Status)
-	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(dst), "tla2tools-*.part")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(tmp, h), resp.Body); err != nil {
-		tmp.Close()
-		return fmt.Errorf("downloading %s: %v", tlcURL, err)
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if got := hex.EncodeToString(h.Sum(nil)); got != tlcSHA256 {
-		return fmt.Errorf("downloaded tla2tools.jar has SHA-256 %s, expected %s; not using it", got, tlcSHA256)
-	}
-	return os.Rename(tmp.Name(), dst)
+	return jar, err
 }
 
 var (

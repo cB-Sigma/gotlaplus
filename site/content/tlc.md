@@ -1,8 +1,8 @@
 title: Checking with TLC
 nav: TLC backend
 summary: Export a model to TLA+ and have TLC check it, alone or side by side with the native engine.
-section: Reference
-order: 8
+section: Go library
+order: 10
 ---
 The native engine is the default and needs nothing but Go. TLC is the model checker that ships with the TLA+ tools and has been checking specifications since 1999. gotlaplus can hand a model to it as a second, independent engine.
 

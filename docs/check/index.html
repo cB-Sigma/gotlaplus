@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Check a Go file · gotlaplus</title>
+<meta name="description" content="Install the command, run it on a file, read the violation, fix it.">
+<link rel="stylesheet" href="../style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c2410c'/%3E%3Cpath d='M9 22V10h14M16 10v12' stroke='%23fff' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../"><span class="mark">⊤</span>gotlaplus</a>
+  <nav>
+    <a href="../check/">Docs</a>
+    <a href="../go-subset/">Supported Go</a>
+    <a href="https://pkg.go.dev/github.com/cB-Sigma/gotlaplus/tla">API</a>
+    <a href="https://github.com/cB-Sigma/gotlaplus">GitHub</a>
+  </nav>
+</header>
+
+<div class="shell">
+  <aside class="side">
+    <details open>
+      <summary>Contents</summary>
+      
+      <p class="sec">Check Go code</p>
+      <ul>
+        <li><a href="../check/" aria-current="page">Check a Go file</a></li>
+        <li><a href="../go-subset/">What Go it understands</a></li>
+        <li><a href="../agents/">With a coding agent</a></li>
+        
+      </ul>
+      
+      <p class="sec">Go library</p>
+      <ul>
+        <li><a href="../getting-started/">Getting started</a></li>
+        <li><a href="../writing-models/">Writing models</a></li>
+        <li><a href="../properties/">Properties</a></li>
+        <li><a href="../traces/">Traces and replay</a></li>
+        <li><a href="../examples/">Examples</a></li>
+        <li><a href="../bugs/">Real bugs</a></li>
+        <li><a href="../tlc/">TLC backend</a></li>
+        <li><a href="../options/">Options and results</a></li>
+        <li><a href="../errors/">Errors</a></li>
+        
+      </ul>
+      
+      <p class="sec">Reference</p>
+      <ul>
+        <li><a href="../limits/">What a pass means</a></li>
+        <li><a href="../how-it-works/">How it works</a></li>
+        
+      </ul>
+      
+    </details>
+  </aside>
+  <main class="doc">
+    <h1>Check a Go file</h1>
+    <p class="lede">Install the command, run it on a file, read the violation, fix it.</p>
+    <h2 id="install">Install</h2>
+<pre class="chroma"><code><span class="line"><span class="cl">go install github.com/cB-Sigma/gotlaplus/cmd/gotlaplus@latest
+</span></span></code></pre><p>You need Go 1.23 or newer. To check with TLC you also need Java, and the TLA+ tools, which gotlaplus fetches once if you ask:</p>
+<pre class="chroma"><code><span class="line"><span class="cl">gotlaplus check -download-tlc counter.go
+</span></span></code></pre><p>That downloads release 1.7.4 of <code>tla2tools.jar</code> into your cache directory and verifies its checksum. If you already have the jar, set <code>GOTLA_TLA2TOOLS</code> to its path instead.</p>
+<p>Without Java, gotlaplus still writes the TLA+ and checks the code with its built-in search. It says so in its output.</p>
+<h2 id="run-it">Run it</h2>
+<p>Save this as <code>counter.go</code>. It is ordinary Go.</p>
+<pre class="chroma"><code><span class="line"><span class="cl"><span class="kn">package</span> <span class="nx">main</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl"><span class="kn">import</span> <span class="s">&#34;sync&#34;</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl"><span class="kd">var</span> <span class="nx">count</span> <span class="kt">int</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl"><span class="kd">func</span> <span class="nf">main</span><span class="p">()</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">	<span class="kd">var</span> <span class="nx">wg</span> <span class="nx">sync</span><span class="p">.</span><span class="nx">WaitGroup</span>
+</span></span><span class="line"><span class="cl">	<span class="k">for</span> <span class="nx">i</span> <span class="o">:=</span> <span class="mi">0</span><span class="p">;</span> <span class="nx">i</span> <span class="p">&lt;</span> <span class="mi">2</span><span class="p">;</span> <span class="nx">i</span><span class="o">++</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">		<span class="nx">wg</span><span class="p">.</span><span class="nf">Add</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl">		<span class="k">go</span> <span class="kd">func</span><span class="p">()</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">			<span class="k">defer</span> <span class="nx">wg</span><span class="p">.</span><span class="nf">Done</span><span class="p">()</span>
+</span></span><span class="line"><span class="cl">			<span class="nx">v</span> <span class="o">:=</span> <span class="nx">count</span>
+</span></span><span class="line"><span class="cl">			<span class="nx">count</span> <span class="p">=</span> <span class="nx">v</span> <span class="o">+</span> <span class="mi">1</span>
+</span></span><span class="line"><span class="cl">		<span class="p">}()</span>
+</span></span><span class="line"><span class="cl">	<span class="p">}</span>
+</span></span><span class="line"><span class="cl">	<span class="nx">wg</span><span class="p">.</span><span class="nf">Wait</span><span class="p">()</span>
+</span></span><span class="line"><span class="cl">	<span class="k">if</span> <span class="nx">count</span> <span class="o">!=</span> <span class="mi">2</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">		<span class="nb">panic</span><span class="p">(</span><span class="s">&#34;lost update&#34;</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl">	<span class="p">}</span>
+</span></span><span class="line"><span class="cl"><span class="p">}</span>
+</span></span></code></pre><pre><code>$ gotlaplus check counter.go
+panic: lost update
+
+    1  main  counter.go:8   var wg sync.WaitGroup
+    2  main  counter.go:9   for i := 0; i &lt; 2; i++ {
+    3  main  counter.go:10  wg.Add(1)
+    4  main  counter.go:11  go func() {           // start g1
+    5  main  counter.go:9   for i := 0; i &lt; 2; i++ {
+    6  g1    counter.go:12  defer wg.Done()
+    7  main  counter.go:10  wg.Add(1)
+    8  main  counter.go:11  go func() {           // start g2
+    9  main  counter.go:9   for i := 0; i &lt; 2; i++ {
+   10  g2    counter.go:12  defer wg.Done()
+   11  g1    counter.go:13  v := count
+   12  g2    counter.go:13  v := count
+   13  g1    counter.go:14  count = v + 1
+   14  g1    counter.go:15  }
+   15  g1    counter.go:12  wg.Done()
+   16  g2    counter.go:14  count = v + 1
+   17  g2    counter.go:15  }
+   18  g2    counter.go:12  wg.Done()
+   19  main  counter.go:17  wg.Wait()
+   20  main  counter.go:18  if count != 2 {
+   21  main  counter.go:19  panic(&quot;lost update&quot;)  // panic: lost update
+
+Wrote counter.tla and counter.cfg.
+TLC found a violation of NoPanic after 32 steps of the TLA+ model. The built-in search agrees.
+</code></pre>
+<p>Each row is one goroutine running one line. Rows 11 and 12 are the bug: <code>g1</code> and <code>g2</code> both read 0 before either writes.</p>
+<p>The exit status is 1 when there is a violation, 0 when there is none, and 2 when the file could not be checked.</p>
+<h2 id="fix-it">Fix it</h2>
+<p>Hold a mutex across the read and the write:</p>
+<pre class="chroma"><code><span class="line"><span class="cl"><span class="kd">var</span> <span class="nx">mu</span> <span class="nx">sync</span><span class="p">.</span><span class="nx">Mutex</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl"><span class="k">go</span> <span class="kd">func</span><span class="p">()</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">	<span class="k">defer</span> <span class="nx">wg</span><span class="p">.</span><span class="nf">Done</span><span class="p">()</span>
+</span></span><span class="line"><span class="cl">	<span class="nx">mu</span><span class="p">.</span><span class="nf">Lock</span><span class="p">()</span>
+</span></span><span class="line"><span class="cl">	<span class="nx">v</span> <span class="o">:=</span> <span class="nx">count</span>
+</span></span><span class="line"><span class="cl">	<span class="nx">count</span> <span class="p">=</span> <span class="nx">v</span> <span class="o">+</span> <span class="mi">1</span>
+</span></span><span class="line"><span class="cl">	<span class="nx">mu</span><span class="p">.</span><span class="nf">Unlock</span><span class="p">()</span>
+</span></span><span class="line"><span class="cl"><span class="p">}()</span>
+</span></span></code></pre><pre><code>$ gotlaplus check counter.go
+Wrote counter.tla and counter.cfg.
+TLC checked all 137 states and found no violation. The built-in search agrees.
+</code></pre>
+<h2 id="the-tla-file">The TLA+ file</h2>
+<p><code>counter.tla</code> is written next to the Go file (or into the directory you give with <code>-o</code>). Every Go statement is one action, with its source line above it:</p>
+<pre><code>\* counter.go:13   v := count
+main_1_L13(g) ==
+    /\ At(g, &quot;main_1_L13&quot;)
+    /\ LET f == Top(g) IN
+       /\ routines' = SetTop(g, [f EXCEPT !.pc = &quot;main_1_L14&quot;, !.v = count])
+       /\ UNCHANGED &lt;&lt;count, heap, chans&gt;&gt;
+</code></pre>
+<p><code>g</code> is the goroutine, <code>f</code> is its current stack frame, and <code>count</code> is the Go variable of that name. You can open the module in the TLA+ Toolbox or run TLC on it yourself; <code>counter.cfg</code> is the configuration it needs.</p>
+<h2 id="two-kinds-of-file">Two kinds of file</h2>
+<p><strong>A package with <code>func main</code></strong> is run once. gotlaplus tries every order in which its goroutines can take their steps.</p>
+<p><strong>Any other package</strong> has no starting point, so gotlaplus calls its exported functions: in every order, with every argument from a small set of values. <a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/check/ringbuffer"><code>examples/check/ringbuffer</code></a> is checked this way. Two flags control it:</p>
+<table>
+<thead>
+<tr>
+<th>Flag</th>
+<th>Meaning</th>
+<th>Default</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>-ints 0,1,2</code></td>
+<td>the values an <code>int</code> parameter takes</td>
+<td><code>0,1,2</code></td>
+</tr>
+<tr>
+<td><code>-callers 2</code></td>
+<td>how many goroutines call the functions at the same time</td>
+<td><code>1</code></td>
+</tr>
+</tbody>
+</table>
+<p>A <code>bool</code> parameter takes both values and a <code>string</code> parameter takes <code>&quot;a&quot;</code> and <code>&quot;b&quot;</code>.</p>
+<h2 id="rules">Rules</h2>
+<p>An exported function of type <code>func() bool</code> is a rule that must always be true:</p>
+<pre class="chroma"><code><span class="line"><span class="cl"><span class="c1">// Atomic says no participant commits while another aborts.
+</span></span></span><span class="line"><span class="cl"><span class="c1"></span><span class="kd">func</span> <span class="nf">Atomic</span><span class="p">()</span> <span class="kt">bool</span> <span class="p">{</span>
+</span></span><span class="line"><span class="cl">	<span class="k">return</span> <span class="p">!((</span><span class="nx">states</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">==</span> <span class="s">&#34;committed&#34;</span> <span class="o">||</span> <span class="nx">states</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">==</span> <span class="s">&#34;committed&#34;</span><span class="p">)</span> <span class="o">&amp;&amp;</span>
+</span></span><span class="line"><span class="cl">		<span class="p">(</span><span class="nx">states</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">==</span> <span class="s">&#34;aborted&#34;</span> <span class="o">||</span> <span class="nx">states</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">==</span> <span class="s">&#34;aborted&#34;</span><span class="p">))</span>
+</span></span><span class="line"><span class="cl"><span class="p">}</span>
+</span></span></code></pre><p>A rule must be a single <code>return</code> of an expression over package-level variables. In a package with <code>main</code> it is checked in every state. In a package without one it is checked between calls, not in the middle of one.</p>
+<h2 id="what-counts-as-a-violation">What counts as a violation</h2>
+<ul>
+<li>A <strong>panic</strong>: your own <code>panic(...)</code>, or one Go would raise, such as an index out of range, a nil pointer dereference, a send on a closed channel or unlocking an unlocked mutex.</li>
+<li>A <strong>deadlock</strong>: <code>main</code> has not finished and no goroutine can move.</li>
+<li>A <strong>goroutine leak</strong>: <code>main</code> has returned and some goroutine can never finish.</li>
+<li>A <strong>rule</strong> that is false.</li>
+</ul>
+<h2 id="flags">Flags</h2>
+<table>
+<thead>
+<tr>
+<th>Flag</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>-engine tlc</code></td>
+<td>TLC decides. Fails if Java or the jar is missing.</td>
+</tr>
+<tr>
+<td><code>-engine go</code></td>
+<td>The built-in search decides. No Java needed.</td>
+</tr>
+<tr>
+<td><code>-engine both</code></td>
+<td>Both run and must agree.</td>
+</tr>
+<tr>
+<td><code>-engine auto</code></td>
+<td>The default: both when TLC is available, otherwise the built-in search with a note.</td>
+</tr>
+<tr>
+<td><code>-o dir</code></td>
+<td>Where to write the <code>.tla</code> and <code>.cfg</code> files.</td>
+</tr>
+<tr>
+<td><code>-tlc-jar path</code></td>
+<td>The <code>tla2tools.jar</code> to use.</td>
+</tr>
+<tr>
+<td><code>-download-tlc</code></td>
+<td>Fetch the TLA+ tools if no jar is found.</td>
+</tr>
+<tr>
+<td><code>-max-states n</code></td>
+<td>Stop the built-in search after <code>n</code> states. A search that stops early is reported as not finished, never as a pass.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="when-tlc-and-the-built-in-search-disagree">When TLC and the built-in search disagree</h2>
+<p>They never should. gotlaplus checks the verdict, the length of the shortest counterexample and, for a pass, the number of states. If any differ it prints an error instead of a result. That is a bug in gotlaplus; please <a href="https://github.com/cB-Sigma/gotlaplus/issues">open an issue</a> with the Go file.</p>
+<p>Next: <a href="../go-subset/">what Go it understands</a>.</p>
+
+    <nav class="pager">
+      <span></span>
+      <a class="next" href="../go-subset/"><small>Next</small>What Go it understands</a>
+    </nav>
+  </main>
+</div>
+
+<footer class="foot">
+  <span>MIT licensed. <a href="https://github.com/cB-Sigma/gotlaplus">Source on GitHub</a>.</span>
+  <span><a href="../llms.txt">Docs as plain text</a></span>
+</footer>
+<script>
+
+if (window.matchMedia("(max-width: 860px)").matches) {
+  var d = document.querySelector(".side details");
+  if (d) d.removeAttribute("open");
+}
+</script>
+</body>
+</html>

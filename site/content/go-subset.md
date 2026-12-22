@@ -1,0 +1,63 @@
+title: What Go it understands
+nav: What Go it understands
+summary: The subset of Go that gotlaplus check translates, how each part is modelled, and what it refuses.
+section: Check Go code
+order: 2
+---
+`gotlaplus check` translates a subset of Go. When it meets something outside the subset it stops with the file and line and checks nothing:
+
+```
+cache.go:3:5: cannot translate the type map[string]bool
+```
+
+It never skips a construct silently.
+
+## Understood
+
+| Go | How it is modelled |
+| --- | --- |
+| `int` and the sized integer types | Mathematical integers. They do not overflow. |
+| `bool`, `string` | As in Go. Strings can be compared and concatenated, not indexed. |
+| Structs, arrays | Values, copied on assignment. |
+| Slices | Values. `append`, `len`, indexing and `s[a:b]` work, but two slices never share a backing array. |
+| Pointers, `&x`, `new`, `&T{...}` | Pointers into a heap. A nil dereference is a panic. |
+| Functions, methods, multiple results, named results | Calls with a stack, as in Go. |
+| `defer` | Runs when the function returns, last one first. |
+| `go f(x)`, `go func() { ... }()` | A new goroutine. A closure shares the variables it captures. |
+| Loop variables | One per iteration, as Go 1.22 specifies. |
+| Channels, `make(chan T, n)`, send, receive, `close`, `range` | Buffered and unbuffered. Send on a closed channel and closing twice are panics. |
+| `select`, with or without `default` | Any ready case can be taken. |
+| `<-time.After(d)` as a `select` case | A timeout that can fire at any moment. |
+| `sync.Mutex`, `sync.RWMutex` | A waiting writer blocks new readers, as in Go. |
+| `sync.WaitGroup`, `sync.Once`, `sync.Cond` | `Signal` wakes any one waiter. A negative counter is a panic. |
+| `if`, `for`, `range` over an integer, slice, array or channel, `switch`, labelled `break` and `continue` | As in Go. |
+| `panic("...")`, `panic(fmt.Sprintf(...))` | A violation. |
+| `math/rand.Intn(n)` | Any of `0` to `n-1`: every value is tried. |
+| `fmt.Println` and friends, `log.Print*`, `time.Sleep` | Ignored. |
+
+## Refused
+
+- Maps.
+- Interfaces, including `error`, and type switches.
+- Function values, and closures other than `go func() { ... }()`, `defer func() { ... }()` and the argument of `sync.Once.Do`.
+- Floating-point numbers.
+- Generics.
+- `recover`, `goto`, `fallthrough`.
+- `context`, `sync/atomic`, `sync.Map`, `sync.Pool`, timers and tickers.
+- Calls into any package other than the ones listed above.
+- Embedded struct fields.
+
+If your code uses one of these, the options today are to write a small file that keeps the goroutines, locks and channels and leaves the rest out, or to write the model with the [Go library](../getting-started/), which runs real Go and has none of these limits.
+
+## Which steps can interleave
+
+A statement that reads or writes memory another goroutine can reach, or that uses a lock, a `WaitGroup`, a `Once`, a `Cond` or a channel, is a point where another goroutine can run. Everything else, such as arithmetic on local variables, runs straight through.
+
+A read and a write of shared memory are always separate steps. `count++` on a shared `count` is a read followed by a write, and another goroutine can run in between. That is how lost updates are found.
+
+## What is not modelled
+
+- **Data races as such.** Two goroutines touching the same variable without a lock are explored in every order, but that alone is not reported. It is reported when it leads to a panic, a deadlock or a broken rule.
+- **Time.** There is no clock. A timeout can fire at any moment and a sleep takes no time.
+- **Program exit.** Goroutines keep running after `main` returns, so that one stuck for ever can be reported as a leak.
+- **Weak memory.** Every read sees the latest write.

@@ -1,8 +1,8 @@
 title: Writing models
 nav: Writing models
 summary: The primitives available inside a model, and the three rules a model has to follow.
-section: Guide
-order: 2
+section: Go library
+order: 5
 ---
 A model should read like the Go you'd write anyway. Each primitive below behaves like its standard-library counterpart; the difference is that every operation is a point where the checker may switch to another goroutine.
 

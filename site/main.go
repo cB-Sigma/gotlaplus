@@ -188,7 +188,7 @@ func main() {
 	// llms.txt: the whole documentation as plain Markdown, for tools that
 	// read docs rather than render them.
 	var all strings.Builder
-	all.WriteString("# gotlaplus\n\n> Formally verify Go code. Write a Go test with tla.Check, using the tla package in place of sync, channels and the go statement. go test checks every order the code can run in and prints any violation with the steps that caused it. Source: https://github.com/cB-Sigma/gotlaplus\n")
+	all.WriteString("# gotlaplus\n\n> Formally verify Go code with TLA+. Run `gotlaplus check file.go` on ordinary Go: gotlaplus converts it to a TLA+ module, TLC checks every reachable state, and any violation is printed as the Go steps that cause it. Install: go install github.com/cB-Sigma/gotlaplus/cmd/gotlaplus@latest. Source: https://github.com/cB-Sigma/gotlaplus\n")
 	for _, p := range pages {
 		fmt.Fprintf(&all, "\n\n---\n\n# %s\n\n%s", p.Title, strings.TrimSpace(p.Raw))
 	}

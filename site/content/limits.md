@@ -2,7 +2,7 @@ title: What a pass means
 nav: What a pass means
 summary: What you know when a check passes, and what you don't.
 section: Reference
-order: 11
+order: 13
 ---
 ## In plain words
 

@@ -1,7 +1,7 @@
 title: How it works
 summary: The scheduler, the search, and how states are told apart. Not needed to use the checker, but useful when a result surprises you.
-section: Internals
-order: 12
+section: Reference
+order: 14
 ---
 ## One goroutine at a time
 
