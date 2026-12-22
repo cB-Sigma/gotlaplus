@@ -4,11 +4,8 @@ import (
 	"fmt"
 	"go/ast"
 	"go/constant"
-	"go/importer"
-	"go/parser"
 	"go/token"
 	"go/types"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -43,6 +40,8 @@ type lowerer struct {
 	decls   map[string]*ast.FuncDecl
 	pending []string
 	lits    map[string]int
+	units   []*unit
+	named   []*types.Named
 }
 
 // Translate reads the Go files and lowers the package to a Program.
@@ -56,29 +55,13 @@ func Translate(files []string, opts Options) (prog *Program, err error) {
 	if opts.Strings == nil {
 		opts.Strings = []string{"a", "b"}
 	}
-	fset := token.NewFileSet()
-	l := &lowerer{fset: fset, opts: opts, lines: map[string][]string{}, escaped: map[types.Object]bool{},
-		heapID: map[types.Object]string{}, decls: map[string]*ast.FuncDecl{}, lits: map[string]int{}}
-	var parsed []*ast.File
-	for _, name := range files {
-		src, err := os.ReadFile(name)
-		if err != nil {
-			return nil, err
-		}
-		f, err := parser.ParseFile(fset, name, src, parser.SkipObjectResolution)
-		if err != nil {
-			return nil, err
-		}
-		l.lines[name] = strings.Split(string(src), "\n")
-		parsed = append(parsed, f)
-	}
-	l.info = &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
-		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}, Implicits: map[ast.Node]types.Object{}}
-	conf := types.Config{Importer: importer.ForCompiler(fset, "source", nil)}
-	l.pkg, err = conf.Check(parsed[0].Name.Name, fset, parsed, l.info)
+	ld := newLoader()
+	main, err := ld.load(files)
 	if err != nil {
-		return nil, fmt.Errorf("the Go code does not compile: %w", err)
+		return nil, err
 	}
+	l := &lowerer{fset: ld.fset, info: ld.info, pkg: main.pkg, units: ld.units, opts: opts, lines: ld.lines, escaped: map[types.Object]bool{},
+		heapID: map[types.Object]string{}, decls: map[string]*ast.FuncDecl{}, lits: map[string]int{}}
 	defer func() {
 		if r := recover(); r != nil {
 			if u, ok := r.(*Unsupported); ok {
@@ -89,9 +72,9 @@ func Translate(files []string, opts Options) (prog *Program, err error) {
 		}
 	}()
 	base := strings.TrimSuffix(filepath.Base(files[0]), ".go")
-	l.prog = &Program{Name: moduleName(base), File: files[0], Funcs: map[string]*Func{}, Heap: map[string]Value{},
+	l.prog = &Program{Name: moduleName(base), File: files[0], Funcs: map[string]*Func{}, Heap: map[string]Value{}, HeapNames: map[string]string{},
 		Labels: map[string]*Instr{}, Callers: opts.Callers, Race: !opts.NoRace}
-	l.run(parsed)
+	l.run()
 	return l.prog, nil
 }
 
@@ -115,68 +98,87 @@ func (l *lowerer) fail(n ast.Node, format string, args ...any) {
 	panic(&Unsupported{Pos: l.fset.Position(n.Pos()), What: fmt.Sprintf(format, args...)})
 }
 
-func (l *lowerer) run(files []*ast.File) {
+// qualified is a package-level name as the program knows it: bare in the
+// package being checked, prefixed with the package name elsewhere.
+func (l *lowerer) qualified(obj types.Object) string {
+	if obj.Pkg() == nil || obj.Pkg() == l.pkg {
+		return obj.Name()
+	}
+	return obj.Pkg().Name() + "." + obj.Name()
+}
+
+func isGlobal(v *types.Var) bool { return v.Pkg() != nil && v.Parent() == v.Pkg().Scope() }
+
+func (l *lowerer) run() {
 	var hasMain bool
-	var inits []*ast.FuncDecl
-	for _, f := range files {
-		for _, d := range f.Decls {
-			fd, ok := d.(*ast.FuncDecl)
-			if !ok || fd.Body == nil {
-				continue
+	inits := map[*unit][]*ast.FuncDecl{}
+	for _, u := range l.units {
+		for _, f := range u.files {
+			for _, d := range f.Decls {
+				fd, ok := d.(*ast.FuncDecl)
+				if !ok || fd.Body == nil {
+					continue
+				}
+				name := l.funcName(l.info.Defs[fd.Name].(*types.Func))
+				if fd.Recv == nil && fd.Name.Name == "init" {
+					inits[u] = append(inits[u], fd)
+					continue
+				}
+				l.decls[name] = fd
+				if u.pkg == l.pkg && fd.Recv == nil && fd.Name.Name == "main" && l.pkg.Name() == "main" {
+					hasMain = true
+				}
 			}
-			name := l.funcName(l.info.Defs[fd.Name].(*types.Func))
-			if fd.Recv == nil && fd.Name.Name == "init" {
-				inits = append(inits, fd)
-				continue
-			}
-			l.decls[name] = fd
-			if fd.Recv == nil && fd.Name.Name == "main" && l.pkg.Name() == "main" {
-				hasMain = true
-			}
+			l.findEscapes(f)
 		}
-		l.findEscapes(f)
 	}
 	// Globals, in declaration order.
 	nextID := 0
-	for _, f := range files {
-		for _, d := range f.Decls {
-			gd, ok := d.(*ast.GenDecl)
-			if !ok || gd.Tok != token.VAR {
-				continue
-			}
-			for _, spec := range gd.Specs {
-				for _, id := range spec.(*ast.ValueSpec).Names {
-					if id.Name == "_" {
-						continue
+	for _, u := range l.units {
+		for _, f := range u.files {
+			for _, d := range f.Decls {
+				gd, ok := d.(*ast.GenDecl)
+				if !ok || gd.Tok != token.VAR {
+					continue
+				}
+				for _, spec := range gd.Specs {
+					for _, id := range spec.(*ast.ValueSpec).Names {
+						if id.Name == "_" {
+							continue
+						}
+						obj := l.info.Defs[id].(*types.Var)
+						zero := l.zero(id, obj.Type())
+						if l.escaped[obj] {
+							nextID++
+							hid := fmt.Sprintf("-1.%d", nextID)
+							l.heapID[obj] = hid
+							l.prog.Heap[hid] = zero
+							l.prog.HeapNames[hid] = l.qualified(obj)
+							continue
+						}
+						l.prog.Globals = append(l.prog.Globals, &Global{Name: l.qualified(obj), Init: zero, Pos: l.fset.Position(id.Pos()), Type: types.TypeString(obj.Type(), types.RelativeTo(l.pkg))})
 					}
-					obj := l.info.Defs[id].(*types.Var)
-					zero := l.zero(id, obj.Type())
-					if l.escaped[obj] {
-						nextID++
-						hid := fmt.Sprintf("-1.%d", nextID)
-						l.heapID[obj] = hid
-						l.prog.Heap[hid] = zero
-						continue
-					}
-					l.prog.Globals = append(l.prog.Globals, &Global{Name: id.Name, Init: zero, Pos: l.fset.Position(id.Pos()), Type: types.TypeString(obj.Type(), types.RelativeTo(l.pkg))})
 				}
 			}
 		}
 	}
-	// Initialisers run before anything else, in one goroutine.
+	// Initialisers run before anything else, in one goroutine: imported
+	// packages first.
 	b := l.newFunc("$init", nil)
-	for _, in := range l.info.InitOrder {
-		b.pos(in.Rhs)
-		if len(in.Lhs) == 1 {
-			v := b.expr(in.Rhs)
-			b.store(b.varLoc(in.Lhs[0], in.Rhs), v)
-			continue
+	for _, u := range l.units {
+		for _, in := range u.inits {
+			b.pos(in.Rhs)
+			if len(in.Lhs) != 1 {
+				l.fail(in.Rhs, "a multi-value package-level initialiser")
+			}
+			if in.Lhs[0].Name() == "_" {
+				continue
+			}
+			b.store(b.varLoc(in.Lhs[0], in.Rhs), b.exprTo(in.Rhs, in.Lhs[0].Type()))
 		}
-		l.fail(in.Rhs, "a multi-value package-level initialiser")
-	}
-	for _, fd := range inits {
-		b.fn.Name = "$init"
-		b.block(fd.Body)
+		for _, fd := range inits[u] {
+			b.block(fd.Body)
+		}
 	}
 	b.finish(nil)
 
@@ -188,7 +190,7 @@ func (l *lowerer) run(files []*ast.File) {
 	var alts []Alt
 	for _, name := range sortedKeys(l.decls) {
 		fd := l.decls[name]
-		if fd.Recv != nil {
+		if fd.Recv != nil || l.info.Defs[fd.Name].Pkg() != l.pkg {
 			continue
 		}
 		sig := l.info.Defs[fd.Name].Type().(*types.Signature)
@@ -204,7 +206,7 @@ func (l *lowerer) run(files []*ast.File) {
 	}
 	if !hasMain {
 		if len(alts) == 0 {
-			l.fail(files[0].Name, "this package: it has no func main and no exported functions to call")
+			l.fail(l.units[len(l.units)-1].files[0].Name, "this package: it has no func main and no exported functions to call")
 		}
 		f := &Func{Name: "$caller"}
 		f.Instrs = []*Instr{{Op: OpPick, Alts: alts, Next: 0, Else: -1, Label: "caller", Desc: "call any exported function"}}
@@ -283,10 +285,10 @@ func (l *lowerer) funcName(f *types.Func) string {
 			t = p.Elem()
 		}
 		if n, ok := t.(*types.Named); ok {
-			return n.Obj().Name() + "." + f.Name()
+			return l.qualified(n.Obj()) + "." + f.Name()
 		}
 	}
-	return f.Name()
+	return l.qualified(f)
 }
 
 func (l *lowerer) need(name string) {
@@ -310,9 +312,27 @@ func (l *lowerer) lowerDecl(name string) {
 			}
 		}
 	}
+	b.sig = l.info.Defs[fd.Name].Type().(*types.Signature)
 	b.signature(fd.Type)
 	b.block(fd.Body)
 	b.finish(fd.Body)
+}
+
+// notSupported reports whether a stand-in function is only a placeholder.
+func notSupported(fd *ast.FuncDecl) bool {
+	if len(fd.Body.List) != 1 {
+		return false
+	}
+	es, ok := fd.Body.List[0].(*ast.ExprStmt)
+	if !ok {
+		return false
+	}
+	call, ok := es.X.(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 {
+		return false
+	}
+	lit, ok := call.Args[0].(*ast.BasicLit)
+	return ok && lit.Value == `"gotlaplus: not supported"`
 }
 
 // ---- escape analysis ----
@@ -347,7 +367,7 @@ func (l *lowerer) findEscapes(file *ast.File) {
 			return false
 		case *ast.Ident:
 			v, ok := l.info.Uses[n].(*types.Var)
-			if !ok || v.IsField() || v.Parent() == l.pkg.Scope() {
+			if !ok || v.IsField() || isGlobal(v) {
 				return true
 			}
 			for _, lit := range lits {
@@ -432,6 +452,12 @@ func syncName(t types.Type) string {
 // zero is the zero value of a type, and fails for types the translator does
 // not model.
 func (l *lowerer) zero(at ast.Node, t types.Type) Value {
+	if _, generic := t.(*types.TypeParam); generic {
+		l.fail(at, "generic code (type parameters)")
+	}
+	if n, ok := t.(*types.Named); ok && n.TypeArgs().Len() > 0 {
+		l.fail(at, "the generic type %s", types.TypeString(t, types.RelativeTo(l.pkg)))
+	}
 	switch syncName(t) {
 	case "Mutex":
 		if _, ptr := t.(*types.Pointer); !ptr {
@@ -488,6 +514,10 @@ func (l *lowerer) zero(at ast.Node, t types.Type) Value {
 		return s
 	case *types.Chan:
 		return Chan{}
+	case *types.Interface:
+		return nilIface()
+	case *types.Signature:
+		return nilFunc()
 	case *types.Map:
 		if basic, ok := u.Key().Underlying().(*types.Basic); !ok || basic.Info()&(types.IsInteger|types.IsString|types.IsBoolean) == 0 {
 			l.fail(at, "a map with keys of type %s (keys must be integers, strings or booleans)", types.TypeString(u.Key(), types.RelativeTo(l.pkg)))
@@ -508,17 +538,19 @@ type loop struct {
 }
 
 type fb struct {
-	l      *lowerer
-	fn     *Func
-	names  map[types.Object]string
-	used   map[string]bool
-	temps  int
-	cur    token.Position
-	src    string
-	checks []Guard
-	loops  []*loop
-	inv    bool
-	named  []string // named results
+	l       *lowerer
+	fn      *Func
+	names   map[types.Object]string
+	used    map[string]bool
+	temps   int
+	cur     token.Position
+	src     string
+	checks  []Guard
+	loops   []*loop
+	inv     bool
+	named   []string // named results
+	sig     *types.Signature
+	wrapArg ast.Expr // the %w operand fmt.Errorf is formatting
 }
 
 func (l *lowerer) newFunc(name string, outer *fb) *fb {
@@ -617,9 +649,6 @@ func (b *fb) param(id *ast.Ident) {
 
 func (b *fb) signature(ft *ast.FuncType) {
 	for _, f := range ft.Params.List {
-		if _, variadic := f.Type.(*ast.Ellipsis); variadic {
-			b.l.fail(f, "a variadic parameter")
-		}
 		for _, id := range f.Names {
 			b.param(id)
 		}
@@ -822,11 +851,11 @@ func (b *fb) compact() {
 // ---- locations ----
 
 func (b *fb) varLoc(v *types.Var, at ast.Node) *Loc {
-	if v.Parent() == b.l.pkg.Scope() {
+	if isGlobal(v) {
 		if id, ok := b.l.heapID[v]; ok {
 			return &Loc{Kind: LPtr, Ptr: Const{Ptr{ID: id}}}
 		}
-		return &Loc{Kind: LGlobal, Name: v.Name()}
+		return &Loc{Kind: LGlobal, Name: b.l.qualified(v)}
 	}
 	name, ok := b.names[v]
 	if !ok {
@@ -853,6 +882,9 @@ func (b *fb) loc(e ast.Expr) *Loc {
 		return b.varLoc(v, e)
 	case *ast.SelectorExpr:
 		sel := b.l.info.Selections[e]
+		if v, isVar := b.l.info.Uses[e.Sel].(*types.Var); sel == nil && isVar {
+			return b.varLoc(v, e)
+		}
 		if sel == nil || sel.Kind() != types.FieldVal {
 			b.l.fail(e, "the selector %s", e.Sel.Name)
 		}
@@ -1007,15 +1039,31 @@ func (b *fb) expr(e ast.Expr) Expr {
 		if e.Name == "nil" {
 			return Const{b.zeroOf(e)}
 		}
+		if fn, isFn := b.l.info.Uses[e].(*types.Func); isFn {
+			return b.funcValue(fn, e)
+		}
 		if _, isVar := b.l.info.Uses[e].(*types.Var); !isVar {
 			b.l.fail(e, "%s as a value", e.Name)
 		}
 		return b.load(b.loc(e), b.zeroOf(e))
 	case *ast.SelectorExpr:
-		if sel := b.l.info.Selections[e]; sel != nil && sel.Kind() == types.FieldVal {
+		sel := b.l.info.Selections[e]
+		switch {
+		case sel != nil && sel.Kind() == types.FieldVal:
 			return b.load(b.loc(e), b.zeroOf(e))
+		case sel != nil && sel.Kind() == types.MethodVal:
+			return b.methodValue(e)
+		case sel == nil:
+			switch obj := b.l.info.Uses[e.Sel].(type) {
+			case *types.Var:
+				return b.load(b.varLoc(obj, e), b.zeroOf(e))
+			case *types.Func:
+				return b.funcValue(obj, e)
+			}
 		}
 		b.l.fail(e, "%s as a value", e.Sel.Name)
+	case *ast.TypeAssertExpr:
+		return b.assertExpr(e)
 	case *ast.IndexExpr:
 		if _, isStr := b.l.info.Types[e.X].Type.Underlying().(*types.Basic); isStr {
 			b.l.fail(e, "indexing a string")
@@ -1078,7 +1126,8 @@ func (b *fb) expr(e ast.Expr) Expr {
 		b.checks = append(b.checks, Guard{Cond: Bin{"&&", Bin{"&&", Bin{">=", l, Const{0}}, Bin{"<=", l, h}}, Bin{"<=", h, Len{x}}}, Msg: "slice bounds out of range"})
 		return Slice{x, lo, hi}
 	case *ast.FuncLit:
-		b.l.fail(e, "a function literal used as a value (only go func(){...}() and defer func(){...}() are supported)")
+		name, captured := b.closure(e)
+		return MkRec{Keys: funcKeys, Vals: []Expr{Const{name}, MkSeq{captured}}}
 	}
 	b.l.fail(e, "this expression")
 	return nil
@@ -1093,6 +1142,9 @@ func (b *fb) addressable(e ast.Expr) bool {
 		return ok
 	case *ast.SelectorExpr:
 		sel := b.l.info.Selections[e]
+		if _, isVar := b.l.info.Uses[e.Sel].(*types.Var); sel == nil && isVar {
+			return true
+		}
 		if sel == nil || sel.Kind() != types.FieldVal {
 			return false
 		}
@@ -1146,6 +1198,10 @@ func (b *fb) binary(e *ast.BinaryExpr) Expr {
 		y = Const{b.zeroOf(e.X)}
 	default:
 		x, y = b.expr(e.X), b.expr(e.Y)
+		tx, ty := b.typeOf(e.X), b.typeOf(e.Y)
+		if types.IsInterface(tx) != types.IsInterface(ty) {
+			x, y = b.conv(x, tx, ty), b.conv(y, ty, tx)
+		}
 	}
 	op := e.Op.String()
 	t := b.l.info.Types[e.X].Type
@@ -1156,6 +1212,9 @@ func (b *fb) binary(e *ast.BinaryExpr) Expr {
 		if basic.Info()&types.IsFloat != 0 {
 			b.l.fail(e, "floating-point arithmetic")
 		}
+	}
+	if basic, ok := t.Underlying().(*types.Basic); ok && basic.Info()&types.IsString != 0 && (op == "<" || op == "<=" || op == ">" || op == ">=") {
+		b.l.fail(e, "ordering strings with %s (TLC cannot compare strings)", op)
 	}
 	switch op {
 	case "+", "-", "*", "==", "!=", "<", "<=", ">", ">=", "++":
@@ -1182,19 +1241,19 @@ func (b *fb) composite(e *ast.CompositeLit) Expr {
 				name := kv.Key.(*ast.Ident).Name
 				for k, key := range zero.Keys {
 					if key == name {
-						vals[k] = b.expr(kv.Value)
+						vals[k] = b.exprTo(kv.Value, u.Field(k).Type())
 					}
 				}
 				continue
 			}
-			vals[i] = b.expr(el)
+			vals[i] = b.exprTo(el, u.Field(i).Type())
 		}
 		return MkRec{Keys: zero.Keys, Vals: vals}
 	case *types.Map:
 		var keys, vals []Expr
 		for _, el := range e.Elts {
 			kv := el.(*ast.KeyValueExpr)
-			keys, vals = append(keys, b.expr(kv.Key)), append(vals, b.expr(kv.Value))
+			keys, vals = append(keys, b.expr(kv.Key)), append(vals, b.exprTo(kv.Value, u.Elem()))
 		}
 		dst := b.temp(Ptr{})
 		b.emit(&Instr{Op: OpNew, Dst: dst, X: MkMap{keys, vals}})
@@ -1205,7 +1264,7 @@ func (b *fb) composite(e *ast.CompositeLit) Expr {
 			if _, ok := el.(*ast.KeyValueExpr); ok {
 				b.l.fail(el, "an indexed element in a slice or array literal")
 			}
-			elems = append(elems, b.expr(el))
+			elems = append(elems, b.exprTo(el, u.(interface{ Elem() types.Type }).Elem()))
 		}
 		if arr, ok := u.(*types.Array); ok {
 			for int64(len(elems)) < arr.Len() {
@@ -1261,13 +1320,21 @@ func (b *fb) call(e *ast.CallExpr, want int) []Expr {
 		}
 	}
 	if pkg, name := pkgFunc(info, e); pkg != "" {
-		return b.library(pkg, name, e, want)
+		if fn, isFn := info.Uses[e.Fun.(*ast.SelectorExpr).Sel].(*types.Func); isFn {
+			if _, translated := b.l.decls[b.l.funcName(fn)]; translated {
+				return b.userCall(e, fn, nil, want)
+			}
+			return b.library(pkg, name, e, want)
+		}
 	}
 	if sel, ok := e.Fun.(*ast.SelectorExpr); ok {
 		if s := info.Selections[sel]; s != nil && s.Kind() == types.MethodVal {
 			if isSyncType(s.Recv()) {
 				b.syncCall(b.base(sel.X), syncName(s.Recv()), sel.Sel.Name, e)
 				return make([]Expr, want)
+			}
+			if types.IsInterface(s.Recv()) {
+				return b.ifaceCall(sel, e, want)
 			}
 			fn := s.Obj().(*types.Func)
 			return b.userCall(e, fn, b.receiver(sel, fn), want)
@@ -1286,8 +1353,7 @@ func (b *fb) call(e *ast.CallExpr, want int) []Expr {
 		}
 		return b.emitCall(name, args, want, e)
 	}
-	b.l.fail(e, "this call (function values are not supported)")
-	return nil
+	return b.dynCall(e, want)
 }
 
 // receiver evaluates a method's receiver argument.
@@ -1305,24 +1371,23 @@ func (b *fb) receiver(sel *ast.SelectorExpr, fn *types.Func) Expr {
 }
 
 func (b *fb) userCall(e *ast.CallExpr, fn *types.Func, recv Expr, want int) []Expr {
-	if fn.Pkg() != b.l.pkg {
-		b.l.fail(e, "the call to %s.%s (only this package's functions, sync, and a few of fmt, time and math/rand are understood)", fn.Pkg().Name(), fn.Name())
-	}
 	name := b.l.funcName(fn)
-	if _, ok := b.l.decls[name]; !ok {
-		b.l.fail(e, "the call to %s: its body is not in the files given", name)
+	fd, ok := b.l.decls[name]
+	if !ok {
+		b.l.fail(e, "the call to %s: that package is not one gotlaplus translates", name)
+	}
+	if notSupported(fd) {
+		b.l.fail(e, "the call to %s", name)
+	}
+	if sig := fn.Type().(*types.Signature); sig.TypeParams().Len() > 0 || sig.RecvTypeParams().Len() > 0 {
+		b.l.fail(e, "the call to the generic function %s", name)
 	}
 	b.l.need(name)
 	var args []Expr
 	if recv != nil {
 		args = append(args, recv)
 	}
-	if e.Ellipsis.IsValid() {
-		b.l.fail(e, "a call with ...")
-	}
-	for _, a := range e.Args {
-		args = append(args, b.pure(b.expr(a), a))
-	}
+	args = append(args, b.callArgs(e, fn.Type().(*types.Signature))...)
 	return b.emitCall(name, args, want, e)
 }
 
@@ -1378,8 +1443,9 @@ func (b *fb) builtin(name string, e *ast.CallExpr) []Expr {
 			return []Expr{Concat{x, b.expr(e.Args[1])}}
 		}
 		var elems []Expr
+		elem := b.typeOf(e).Underlying().(*types.Slice).Elem()
 		for _, a := range e.Args[1:] {
-			elems = append(elems, b.expr(a))
+			elems = append(elems, b.exprTo(a, elem))
 		}
 		return []Expr{Append{x, elems}}
 	case "make":
@@ -1428,24 +1494,11 @@ func (b *fb) builtin(name string, e *ast.CallExpr) []Expr {
 // message is the argument of a panic: a string, or fmt.Sprintf and friends.
 func (b *fb) message(e ast.Expr) Expr {
 	if call, ok := e.(*ast.CallExpr); ok {
-		pkg, name := pkgFunc(b.l.info, call)
-		if (pkg == "fmt" && (name == "Sprintf" || name == "Errorf")) || (pkg == "errors" && name == "New") {
-			format, ok := b.constValue(call.Args[0])
-			if !ok {
-				b.l.fail(call, "a format string that is not a constant")
-			}
-			var args []Expr
-			for _, a := range call.Args[1:] {
-				args = append(args, b.expr(a))
-			}
-			return Sprintf{Format: format.(string), Args: args}
+		if pkg, name := pkgFunc(b.l.info, call); pkg == "fmt" && name == "Sprintf" {
+			return b.sprintf(call.Args[0], call.Args[1:], true)
 		}
 	}
-	if basic, ok := b.l.info.Types[e].Type.Underlying().(*types.Basic); ok && basic.Info()&types.IsString != 0 {
-		return b.expr(e)
-	}
-	b.l.fail(e, "this panic value (use a string or fmt.Sprintf)")
-	return nil
+	return b.expr(e)
 }
 
 func (b *fb) library(pkg, name string, e *ast.CallExpr, want int) []Expr {
@@ -1458,6 +1511,12 @@ func (b *fb) library(pkg, name string, e *ast.CallExpr, want int) []Expr {
 		b.checks = append(b.checks, Guard{Cond: Bin{">", n, Const{0}}, Msg: "invalid argument to Intn"})
 		b.emit(&Instr{Op: OpChoose, Dst: dst, X: n})
 		return []Expr{Local{dst}}
+	case "fmt.Errorf":
+		return []Expr{b.errorf(e)}
+	case "fmt.Sprintf":
+		return []Expr{b.sprintf(e.Args[0], e.Args[1:], false)}
+	case "strconv.Itoa":
+		return []Expr{Sprintf{Format: "%d", Args: []Expr{b.expr(e.Args[0])}, Kinds: []byte{'i'}}}
 	case "sync.NewCond":
 		dst := b.temp(Ptr{})
 		b.emit(&Instr{Op: OpNew, Dst: dst, X: MkRec{Keys: []string{"L", "waiters"}, Vals: []Expr{b.expr(e.Args[0]), Const{Seq{}}}}})
@@ -1507,13 +1566,14 @@ func (b *fb) syncCall(l *Loc, typ, method string, e *ast.CallExpr) {
 			b.emit(&Instr{Op: OpCall, Fn: name, Args: captured})
 		} else if id, isID := e.Args[0].(*ast.Ident); isID {
 			fn, isFn := b.l.info.Uses[id].(*types.Func)
-			if !isFn {
-				b.l.fail(e, "sync.Once.Do with a function value")
+			if isFn {
+				b.l.need(b.l.funcName(fn))
+				b.emit(&Instr{Op: OpCall, Fn: b.l.funcName(fn)})
+			} else {
+				b.emit(&Instr{Op: OpCall, X: b.expr(e.Args[0])})
 			}
-			b.l.need(b.l.funcName(fn))
-			b.emit(&Instr{Op: OpCall, Fn: b.l.funcName(fn)})
 		} else {
-			b.l.fail(e, "sync.Once.Do with this argument")
+			b.emit(&Instr{Op: OpCall, X: b.expr(e.Args[0])})
 		}
 		b.emit(&Instr{Op: OpOnceLeave, Loc: l})
 		b.fn.Instrs[br].Else = b.here()
@@ -1541,7 +1601,7 @@ func (b *fb) closure(lit *ast.FuncLit) (name string, captured []Expr) {
 			return true
 		}
 		v, ok := b.l.info.Uses[id].(*types.Var)
-		if !ok || v.IsField() || v.Parent() == b.l.pkg.Scope() || seen[v] {
+		if !ok || v.IsField() || isGlobal(v) || seen[v] {
 			return true
 		}
 		if v.Pos() >= lit.Pos() && v.Pos() <= lit.End() {
@@ -1559,6 +1619,7 @@ func (b *fb) closure(lit *ast.FuncLit) (name string, captured []Expr) {
 		return true
 	})
 	c.cur, c.src = b.cur, b.src
+	c.sig, _ = b.l.info.Types[lit].Type.(*types.Signature)
 	c.signature(lit.Type)
 	c.block(lit.Body)
 	c.finish(lit.Body)
@@ -1584,12 +1645,15 @@ func (b *fb) spawn(op Op, call *ast.CallExpr) {
 				}, b.syncAddr(sel.X))
 				return
 			}
-			fn := s.Obj().(*types.Func)
-			args := []Expr{b.receiver(sel, fn)}
-			for _, a := range call.Args {
-				args = append(args, b.expr(a))
+			if types.IsInterface(s.Recv()) {
+				b.l.fail(call, "a method called through an interface directly in a go or defer statement (wrap it in func() { ... }())")
 			}
+			fn := s.Obj().(*types.Func)
+			args := append([]Expr{b.receiver(sel, fn)}, b.callArgs(call, fn.Type().(*types.Signature))...)
 			name := b.l.funcName(fn)
+			if _, have := b.l.decls[name]; !have {
+				b.l.fail(call, "the call to %s", name)
+			}
 			b.l.need(name)
 			b.emit(&Instr{Op: op, Fn: name, Args: args})
 			return
@@ -1597,10 +1661,7 @@ func (b *fb) spawn(op Op, call *ast.CallExpr) {
 	}
 	if id, ok := call.Fun.(*ast.Ident); ok {
 		if fn, ok := info.Uses[id].(*types.Func); ok {
-			var args []Expr
-			for _, a := range call.Args {
-				args = append(args, b.expr(a))
-			}
+			args := b.callArgs(call, fn.Type().(*types.Signature))
 			name := b.l.funcName(fn)
 			if _, have := b.l.decls[name]; !have {
 				b.l.fail(call, "the call to %s", name)
@@ -1614,7 +1675,12 @@ func (b *fb) spawn(op Op, call *ast.CallExpr) {
 			return
 		}
 	}
-	b.l.fail(call, "this call in a go or defer statement")
+	sig, isFunc := b.typeOf(call.Fun).Underlying().(*types.Signature)
+	if !isFunc {
+		b.l.fail(call, "this call in a go or defer statement")
+	}
+	fv := b.expr(call.Fun)
+	b.emit(&Instr{Op: op, X: fv, Args: b.callArgs(call, sig)})
 }
 
 // syncAddr is a pointer to a sync object. A package-level one that has no
@@ -1712,7 +1778,7 @@ func (b *fb) stmt(s ast.Stmt) {
 				}
 				var v Expr = Const{b.l.zero(id, b.l.info.Defs[id].Type())}
 				if len(vs.Values) > 0 {
-					v = b.expr(vs.Values[i])
+					v = b.exprTo(vs.Values[i], b.l.info.Defs[id].Type())
 				}
 				b.define(id, v)
 			}
@@ -1727,7 +1793,7 @@ func (b *fb) stmt(s ast.Stmt) {
 		}
 		b.store(l, Bin{op, b.load(l, 0), Const{1}})
 	case *ast.SendStmt:
-		ch, v := b.expr(s.Chan), b.expr(s.Value)
+		ch, v := b.expr(s.Chan), b.exprTo(s.Value, b.typeOf(s.Chan).Underlying().(*types.Chan).Elem())
 		i := b.emit(&Instr{Op: OpSelect, Else: -1})
 		b.fn.Instrs[i].Cases = []SelCase{{Send: true, Ch: ch, Val: v, Next: i + 1}}
 	case *ast.GoStmt:
@@ -1747,8 +1813,15 @@ func (b *fb) stmt(s ast.Stmt) {
 		} else if len(s.Results) == 1 && b.fn.Results > 1 {
 			args = b.call(s.Results[0].(*ast.CallExpr), b.fn.Results)
 		} else {
-			for _, r := range s.Results {
-				args = append(args, b.expr(r))
+			for i, r := range s.Results {
+				var to types.Type
+				if b.sig != nil && i < b.sig.Results().Len() {
+					to = b.sig.Results().At(i).Type()
+				}
+				if to == nil {
+					to = b.typeOf(r)
+				}
+				args = append(args, b.exprTo(r, to))
 			}
 		}
 		b.emit(&Instr{Op: OpRet, Args: args})
@@ -1773,6 +1846,8 @@ func (b *fb) stmt(s ast.Stmt) {
 		b.rangeStmt(s, "")
 	case *ast.SwitchStmt:
 		b.switchStmt(s)
+	case *ast.TypeSwitchStmt:
+		b.typeSwitch(s)
 	case *ast.SelectStmt:
 		b.selectStmt(s)
 	case *ast.LabeledStmt:
@@ -1873,25 +1948,61 @@ func (b *fb) assign(s *ast.AssignStmt) {
 			}
 		}
 	}
+	lhsType := func(lhs ast.Expr) types.Type {
+		if id, isID := lhs.(*ast.Ident); isID {
+			if id.Name == "_" {
+				return nil
+			}
+			if obj := b.l.info.Defs[id]; obj != nil {
+				return obj.Type()
+			}
+		}
+		return b.typeOf(lhs)
+	}
+	if len(s.Lhs) == 2 && len(s.Rhs) == 1 {
+		if ta, ok := s.Rhs[0].(*ast.TypeAssertExpr); ok {
+			v, okv := b.assertOk(ta)
+			tv, tok := b.temp(b.l.zero(ta, b.typeOf(ta.Type))), b.temp(false)
+			b.emit(&Instr{Op: OpAssign, Dst: tv, X: v})
+			b.emit(&Instr{Op: OpAssign, Dst: tok, X: okv})
+			set(s.Lhs[0], Local{tv})
+			set(s.Lhs[1], Local{tok})
+			return
+		}
+	}
 	if len(s.Lhs) > 1 && len(s.Rhs) == 1 {
 		call, ok := s.Rhs[0].(*ast.CallExpr)
 		if !ok {
 			b.l.fail(s, "this multi-value assignment")
 		}
+		results, _ := b.typeOf(call).(*types.Tuple)
 		for i, r := range b.call(call, len(s.Lhs)) {
+			if results != nil && i < results.Len() {
+				r = b.conv(r, results.At(i).Type(), lhsType(s.Lhs[i]))
+			}
 			set(s.Lhs[i], r)
 		}
 		return
 	}
 	if len(s.Lhs) == 1 {
-		set(s.Lhs[0], b.expr(s.Rhs[0]))
+		if id, isID := s.Lhs[0].(*ast.Ident); isID && id.Name == "_" {
+			if !b.isNil(s.Rhs[0]) {
+				b.expr(s.Rhs[0])
+			}
+			return
+		}
+		set(s.Lhs[0], b.exprTo(s.Rhs[0], lhsType(s.Lhs[0])))
 		return
 	}
 	// a, b = b, a: evaluate everything, then assign.
 	var vals []Expr
-	for _, r := range s.Rhs {
-		t := b.temp(b.zeroOf(r))
-		b.emit(&Instr{Op: OpAssign, Dst: t, X: b.expr(r)})
+	for i, r := range s.Rhs {
+		to := lhsType(s.Lhs[i])
+		if to == nil {
+			to = b.typeOf(r)
+		}
+		t := b.temp(b.l.zero(r, to))
+		b.emit(&Instr{Op: OpAssign, Dst: t, X: b.exprTo(r, to)})
 		vals = append(vals, Local{t})
 	}
 	for i, lhs := range s.Lhs {

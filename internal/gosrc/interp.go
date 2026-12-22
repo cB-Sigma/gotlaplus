@@ -328,11 +328,42 @@ func (e env) eval(x Expr) Value {
 		p := e.eval(x.X).(Ptr)
 		return Ptr{ID: p.ID, Path: append(append([]any(nil), p.Path...), e.path(x.Path)...)}
 	case Sprintf:
-		args := make([]any, len(x.Args))
-		for i, a := range x.Args {
-			args[i] = e.eval(a)
+		if x.Kinds == nil {
+			args := make([]any, len(x.Args))
+			for i, a := range x.Args {
+				args[i] = e.eval(a)
+			}
+			return fmt.Sprintf(x.Format, args...)
 		}
-		return fmt.Sprintf(x.Format, args...)
+		pieces, _ := formatPieces(x.Format)
+		var out strings.Builder
+		n := 0
+		for _, p := range pieces {
+			if p.verb == 0 {
+				out.WriteString(p.text)
+				continue
+			}
+			v := e.eval(x.Args[n])
+			n++
+			switch v := v.(type) {
+			case int:
+				out.WriteString(fmt.Sprint(v))
+			case bool:
+				out.WriteString(fmt.Sprint(v))
+			case string:
+				if p.verb == 'q' {
+					out.WriteString(`"` + v + `"`)
+				} else {
+					out.WriteString(v)
+				}
+			}
+		}
+		return out.String()
+	case Cond:
+		if e.eval(x.C).(bool) {
+			return e.eval(x.A)
+		}
+		return e.eval(x.B)
 	case Read:
 		return e.read(x.Loc)
 	case MkMap:
@@ -596,11 +627,8 @@ func (m *Machine) simple(in *Instr) func(ns *State, g *goroutine, f *frame, e en
 				f.pc = in.Else
 			}
 		case OpCall:
-			args := make([]Value, len(in.Args))
-			for i, a := range in.Args {
-				args[i] = e.eval(a)
-			}
-			g.stack = append(g.stack, m.newFrame(in.Fn, args))
+			fn, args := m.callee(in, e)
+			g.stack = append(g.stack, m.newFrame(fn, args))
 		case OpResults:
 			for i, dst := range in.Rets {
 				f.locals[dst] = g.ret[i]
@@ -613,20 +641,14 @@ func (m *Machine) simple(in *Instr) func(ns *State, g *goroutine, f *frame, e en
 			}
 			f.pc = -1
 		case OpGo:
-			args := make([]Value, len(in.Args))
-			for i, a := range in.Args {
-				args[i] = e.eval(a)
-			}
+			fn, args := m.callee(in, e)
 			g.kids++
 			child := fmt.Sprintf("%s.%d", g.id, g.kids)
-			ns.gs[child] = &goroutine{id: child, stack: []*frame{m.newFrame(in.Fn, args)}}
+			ns.gs[child] = &goroutine{id: child, stack: []*frame{m.newFrame(fn, args)}}
 			return "start " + goroutineName(m.P, child)
 		case OpDefer:
-			args := make([]Value, len(in.Args))
-			for i, a := range in.Args {
-				args[i] = e.eval(a)
-			}
-			f.defers = append(f.defers[:len(f.defers):len(f.defers)], deferred{in.Fn, args})
+			fn, args := m.callee(in, e)
+			f.defers = append(f.defers[:len(f.defers):len(f.defers)], deferred{fn, args})
 		case OpNew:
 			g.n++
 			oid := fmt.Sprintf("%s.%d", g.id, g.n)
@@ -639,12 +661,28 @@ func (m *Machine) simple(in *Instr) func(ns *State, g *goroutine, f *frame, e en
 			ns.chans[cid] = chanState{cap: n, buf: Seq{}}
 			f.locals[in.Dst] = Chan{cid}
 		case OpPanic:
-			return "panic: " + fmt.Sprint(e.eval(in.X))
+			return "panic: " + panicText(e.eval(in.X))
 		default:
 			panic(fmt.Sprintf("gosrc: op %d is not local", in.Op))
 		}
 		return ""
 	}
+}
+
+// callee resolves the function an instruction calls and its arguments. For
+// a function value, the captured variables come first.
+func (m *Machine) callee(in *Instr, e env) (string, []Value) {
+	fn := in.Fn
+	var args []Value
+	if fn == "" {
+		fv := e.eval(in.X).(Rec)
+		fn = fv.get("fn").(string)
+		args = append(args, fv.get("env").(Seq)...)
+	}
+	for _, a := range in.Args {
+		args = append(args, e.eval(a))
+	}
+	return fn, args
 }
 
 func hasWaiter(ws Seq, id string) bool {
@@ -1153,6 +1191,8 @@ func (m *Machine) race(s *State) *Violation {
 			what := ""
 			if strings.HasPrefix(a.root, "G") {
 				what = " on " + a.root[1:]
+			} else if name, ok := m.P.HeapNames[a.root[1:]]; ok {
+				what = " on " + name
 			}
 			return &Violation{Kind: Race, Message: fmt.Sprintf("%s writes at %s:%d while %s %s at %s:%d",
 				goroutineName(m.P, a.g), filepath.Base(a.in.Pos.Filename), a.in.Pos.Line,
@@ -1165,4 +1205,15 @@ func (m *Machine) race(s *State) *Violation {
 		}
 	}
 	return nil
+}
+
+// panicText is how a panic value is shown.
+func panicText(v Value) string {
+	if r, ok := v.(Rec); ok && len(r.Keys) == 2 && r.Keys[0] == "type" {
+		if r.Vals[0] == "" {
+			return "nil"
+		}
+		return fmt.Sprintf("%v (%v)", r.Vals[1], r.Vals[0])
+	}
+	return fmt.Sprint(v)
 }

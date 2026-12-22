@@ -90,11 +90,11 @@ func TestExamples(t *testing.T) {
 func TestUnsupportedGoIsRejectedWithItsPosition(t *testing.T) {
 	dir := t.TempDir()
 	cases := map[string]string{
-		"a map":      "package main\n\ntype key struct{ a, b int }\n\nfunc main() {\n\tm := map[key]int{}\n\tm[key{1, 2}] = 1\n}\n",
-		"a func":     "package main\n\nfunc main() {\n\tf := func() {}\n\tf()\n}\n",
-		"a float":    "package main\n\nvar x float64\n\nfunc main() { x = 1 }\n",
-		"an import":  "package main\n\nimport \"os\"\n\nfunc main() { os.Exit(1) }\n",
-		"interfaces": "package main\n\nfunc main() {\n\tvar e error\n\t_ = e\n}\n",
+		"a map":     "package main\n\ntype key struct{ a, b int }\n\nfunc main() {\n\tm := map[key]int{}\n\tm[key{1, 2}] = 1\n}\n",
+		"generics":  "package main\n\nfunc id[T any](x T) T { return x }\n\nfunc main() { _ = id(1) }\n",
+		"a float":   "package main\n\nvar x float64\n\nfunc main() { x = 1 }\n",
+		"an import": "package main\n\nimport \"os\"\n\nfunc main() { os.Exit(1) }\n",
+		"a goto":    "package main\n\nfunc main() {\n\tgoto end\nend:\n}\n",
 	}
 	for name, src := range cases {
 		file := filepath.Join(dir, "x.go")
@@ -143,5 +143,76 @@ func TestADamagedModuleIsNoticed(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "disagree") {
 			t.Errorf("%s: the damage went unnoticed (err = %v)", mu.name, err)
 		}
+	}
+}
+
+// A program can be split over the packages of its module; gotlaplus follows
+// the imports and translates those packages too.
+func TestOtherPackagesOfTheModule(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, src string) {
+		t.Helper()
+		full := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go.mod", "module example.com/shop\n\ngo 1.23\n")
+	write("stock/stock.go", `package stock
+
+import "sync"
+
+var (
+	mu    sync.Mutex
+	Items = map[string]int{"apple": 1}
+)
+
+// Take removes one item if there is one. The check and the update are in
+// separate critical sections.
+func Take(name string) bool {
+	mu.Lock()
+	have := Items[name] > 0
+	mu.Unlock()
+	if !have {
+		return false
+	}
+	mu.Lock()
+	Items[name]--
+	mu.Unlock()
+	return true
+}
+`)
+	write("main.go", `package main
+
+import (
+	"sync"
+
+	"example.com/shop/stock"
+)
+
+func main() {
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			stock.Take("apple")
+		}()
+	}
+	wg.Wait()
+	if stock.Items["apple"] < 0 {
+		panic("sold more than there was")
+	}
+}
+`)
+	rep, err := Check([]string{filepath.Join(dir, "main.go")}, Config{Engine: engine(), OutDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := outcome(rep); got != "panic: sold more than there was" {
+		t.Errorf("got %q", got)
 	}
 }

@@ -1,0 +1,589 @@
+package gosrc
+
+import (
+	"go/ast"
+	"go/token"
+	"go/types"
+	"strings"
+)
+
+// An interface value is a record of its dynamic type's name and the value.
+// A function value is a record of the function's name and the pointers to
+// the variables it captured.
+var (
+	ifaceKeys = []string{"type", "val"}
+	funcKeys  = []string{"fn", "env"}
+)
+
+func nilIface() Rec { return Rec{Keys: ifaceKeys, Vals: []Value{"", Rec{}}} }
+func nilFunc() Rec  { return Rec{Keys: funcKeys, Vals: []Value{"", Seq{}}} }
+
+// tag names a dynamic type.
+func (l *lowerer) tag(t types.Type) string {
+	return types.TypeString(types.Default(t), func(p *types.Package) string {
+		if p == l.pkg {
+			return ""
+		}
+		return p.Name()
+	})
+}
+
+func (b *fb) typeOf(e ast.Expr) types.Type { return b.l.info.Types[e].Type }
+
+func (b *fb) isNil(e ast.Expr) bool {
+	for {
+		p, ok := e.(*ast.ParenExpr)
+		if !ok {
+			break
+		}
+		e = p.X
+	}
+	id, ok := e.(*ast.Ident)
+	return ok && id.Name == "nil" && b.l.info.Types[e].IsNil()
+}
+
+// exprTo evaluates e for use where a value of type to is expected, boxing
+// it when to is an interface and e is not.
+func (b *fb) exprTo(e ast.Expr, to types.Type) Expr {
+	if b.isNil(e) {
+		if to == nil {
+			b.l.fail(e, "nil here")
+		}
+		return Const{b.l.zero(e, to)}
+	}
+	return b.conv(b.expr(e), b.typeOf(e), to)
+}
+
+func (b *fb) conv(x Expr, from, to types.Type) Expr {
+	if to == nil || from == nil || !types.IsInterface(to) || types.IsInterface(from) {
+		return x
+	}
+	return MkRec{Keys: ifaceKeys, Vals: []Expr{Const{b.l.tag(from)}, x}}
+}
+
+// funcValue is a declared function used as a value.
+func (b *fb) funcValue(fn *types.Func, at ast.Node) Expr {
+	name := b.l.funcName(fn)
+	if _, ok := b.l.decls[name]; !ok {
+		b.l.fail(at, "%s as a value: that package is not one gotlaplus translates", name)
+	}
+	b.l.need(name)
+	return MkRec{Keys: funcKeys, Vals: []Expr{Const{name}, MkSeq{}}}
+}
+
+// methodValue is x.Method used as a value: the method bound to x.
+func (b *fb) methodValue(sel *ast.SelectorExpr) Expr {
+	s := b.l.info.Selections[sel]
+	if types.IsInterface(s.Recv()) || isSyncType(s.Recv()) {
+		b.l.fail(sel, "the method value %s on this type", sel.Sel.Name)
+	}
+	fn := s.Obj().(*types.Func)
+	name := b.l.funcName(fn)
+	if _, ok := b.l.decls[name]; !ok {
+		b.l.fail(sel, "%s as a value", name)
+	}
+	b.l.need(name)
+	return MkRec{Keys: funcKeys, Vals: []Expr{Const{name}, MkSeq{[]Expr{b.receiver(sel, fn)}}}}
+}
+
+// namedTypes lists the named, non-generic types of the translated packages.
+func (l *lowerer) namedTypes() []*types.Named {
+	if l.named != nil {
+		return l.named
+	}
+	for _, u := range l.units {
+		scope := u.pkg.Scope()
+		for _, name := range scope.Names() {
+			tn, ok := scope.Lookup(name).(*types.TypeName)
+			if !ok || tn.IsAlias() {
+				continue
+			}
+			if n, ok := tn.Type().(*types.Named); ok && n.TypeParams().Len() == 0 {
+				l.named = append(l.named, n)
+			}
+		}
+	}
+	return l.named
+}
+
+// implementers lists the dynamic types an interface value can hold, as far
+// as its methods are concerned: each named type T, and *T, that has them.
+func (l *lowerer) implementers(iface types.Type) []types.Type {
+	it, ok := iface.Underlying().(*types.Interface)
+	if !ok {
+		return nil
+	}
+	var out []types.Type
+	for _, n := range l.namedTypes() {
+		if _, isIface := n.Underlying().(*types.Interface); isIface {
+			continue
+		}
+		if types.Implements(n, it) {
+			out = append(out, n)
+		}
+		if p := types.NewPointer(n); types.Implements(p, it) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// typeTest is the condition "the interface value x holds a t".
+func (b *fb) typeTest(x Expr, t types.Type) Expr {
+	tagOf := Field{x, "type"}
+	it, isIface := t.Underlying().(*types.Interface)
+	if !isIface {
+		return Bin{"==", tagOf, Const{b.l.tag(t)}}
+	}
+	if it.NumMethods() == 0 {
+		return Bin{"!=", tagOf, Const{""}}
+	}
+	var cond Expr = Const{false}
+	for i, dyn := range b.l.implementers(t) {
+		one := Bin{"==", tagOf, Const{b.l.tag(dyn)}}
+		if i == 0 {
+			cond = one
+		} else {
+			cond = Bin{"||", cond, one}
+		}
+	}
+	return cond
+}
+
+// asserted is x seen as a t, once typeTest holds.
+func (b *fb) asserted(x Expr, t types.Type) Expr {
+	if types.IsInterface(t) {
+		return x
+	}
+	return Field{x, "val"}
+}
+
+// ifaceCall lowers x.M(args) where x is an interface: a branch per dynamic
+// type that x can hold.
+func (b *fb) ifaceCall(sel *ast.SelectorExpr, e *ast.CallExpr, want int) []Expr {
+	s := b.l.info.Selections[sel]
+	x := b.temp(nilIface())
+	b.emit(&Instr{Op: OpAssign, Dst: x, X: b.expr(sel.X)})
+	args := b.callArgs(e, s.Obj().Type().(*types.Signature))
+	rets, out := b.resultTemps(e)
+	b.invoke(Local{x}, s.Recv(), sel.Sel.Name, args, rets, e)
+	for len(out) < want {
+		out = append(out, nil)
+	}
+	return out
+}
+
+// invoke calls method name on the interface value x, whose static type is
+// iface, with a branch per dynamic type x can hold.
+func (b *fb) invoke(x Expr, iface types.Type, method string, args []Expr, rets []string, at ast.Node) {
+	b.checks = append(b.checks, Guard{Cond: Bin{"!=", Field{x, "type"}, Const{""}}, Msg: "invalid memory address or nil pointer dereference"})
+	var ends []int
+	for _, dyn := range b.l.implementers(iface) {
+		br := b.emit(&Instr{Op: OpIf, X: Bin{"==", Field{x, "type"}, Const{b.l.tag(dyn)}}})
+		named := dyn
+		if p, ok := dyn.(*types.Pointer); ok {
+			named = p.Elem()
+		}
+		obj, index, _ := types.LookupFieldOrMethod(dyn, false, named.(*types.Named).Obj().Pkg(), method)
+		fn, ok := obj.(*types.Func)
+		if !ok {
+			b.l.fail(at, "the method %s on %s", method, dyn)
+		}
+		recv := b.dynRecv(Field{x, "val"}, dyn, index, fn, at)
+		name := b.l.funcName(fn)
+		if _, have := b.l.decls[name]; !have {
+			b.l.fail(at, "the call to %s", name)
+		}
+		b.l.need(name)
+		b.emit(&Instr{Op: OpCall, Fn: name, Args: append([]Expr{recv}, args...)})
+		if len(rets) > 0 {
+			b.emit(&Instr{Op: OpResults, Rets: rets})
+		}
+		ends = append(ends, b.emit(&Instr{Op: OpJump}))
+		b.fn.Instrs[br].Else = b.here()
+	}
+	b.emit(&Instr{Op: OpPanic, X: Const{"method call on an interface holding a type gotlaplus did not expect"}})
+	b.patch(ends, b.here())
+}
+
+// errorText is err.Error() as a string, or "<nil>".
+func (b *fb) errorText(err Expr, t types.Type, at ast.Node) Expr {
+	x := b.temp(nilIface())
+	b.emit(&Instr{Op: OpAssign, Dst: x, X: err})
+	text := b.temp("")
+	b.emit(&Instr{Op: OpAssign, Dst: text, X: Const{"<nil>"}})
+	br := b.emit(&Instr{Op: OpIf, X: Bin{"!=", Field{Local{x}, "type"}, Const{""}}})
+	b.invoke(Local{x}, t, "Error", nil, []string{text}, at)
+	b.fn.Instrs[br].Else = b.here()
+	return Local{text}
+}
+
+// errorf lowers fmt.Errorf: an errors.Wrapped holding the message and the
+// %w operand.
+func (b *fb) errorf(e *ast.CallExpr) Expr {
+	f, ok := b.constValue(e.Args[0])
+	if !ok {
+		b.l.fail(e, "a format string that is not a constant")
+	}
+	format := f.(string)
+	var wrapped Expr = Const{nilIface()}
+	// %w formats like %v; remember which argument it was.
+	if i := strings.Index(format, "%w"); i >= 0 {
+		n := strings.Count(format[:i], "%") - 2*strings.Count(format[:i], "%%")
+		if n+1 >= len(e.Args) {
+			b.l.fail(e, "a %%w without an argument")
+		}
+		w := b.temp(nilIface())
+		b.emit(&Instr{Op: OpAssign, Dst: w, X: b.exprTo(e.Args[n+1], errorType)})
+		wrapped = Local{w}
+		format = strings.Replace(format, "%w", "%v", 1)
+		b.wrapArg = e.Args[n+1]
+	}
+	msg := b.sprintfText(format, e.Args[0], e.Args[1:], wrapped)
+	b.wrapArg = nil
+	if _, have := b.l.decls["errors.Wrapped.Error"]; !have {
+		b.l.fail(e, "fmt.Errorf (import errors as well so that gotlaplus can build the error)")
+	}
+	dst := b.temp(Ptr{})
+	b.emit(&Instr{Op: OpNew, Dst: dst, X: MkRec{Keys: []string{"Msg", "Err"}, Vals: []Expr{msg, wrapped}}})
+	return MkRec{Keys: ifaceKeys, Vals: []Expr{Const{"*errors.Wrapped"}, Local{dst}}}
+}
+
+var errorType = types.Universe.Lookup("error").Type()
+
+// dynRecv turns an interface's value into the receiver a method wants.
+func (b *fb) dynRecv(val Expr, dyn types.Type, index []int, fn *types.Func, at ast.Node) Expr {
+	_, dynPtr := dyn.(*types.Pointer)
+	cur := dyn
+	// Walk through embedded fields to the one that declares the method.
+	for _, i := range index[:len(index)-1] {
+		st := cur
+		if p, ok := st.Underlying().(*types.Pointer); ok {
+			st = p.Elem()
+		}
+		field := st.Underlying().(*types.Struct).Field(i)
+		if _, isPtr := cur.Underlying().(*types.Pointer); isPtr {
+			val = PtrAdd{X: val, Path: []PathElem{{Field: field.Name()}}}
+			if _, fieldPtr := field.Type().Underlying().(*types.Pointer); fieldPtr {
+				val = b.load(b.deref(val), Ptr{})
+				cur = field.Type()
+			} else {
+				cur = types.NewPointer(field.Type())
+			}
+		} else {
+			val = Field{val, field.Name()}
+			cur = field.Type()
+		}
+		dynPtr = false
+		if _, isPtr := cur.Underlying().(*types.Pointer); isPtr {
+			dynPtr = true
+		}
+	}
+	_, wantPtr := fn.Type().(*types.Signature).Recv().Type().(*types.Pointer)
+	switch {
+	case dynPtr == wantPtr:
+		return val
+	case dynPtr:
+		elem := cur.Underlying().(*types.Pointer).Elem()
+		return b.load(b.deref(val), b.l.zero(at, elem))
+	}
+	b.l.fail(at, "calling the pointer method %s on a value held in an interface", fn.Name())
+	return nil
+}
+
+// callArgs evaluates a call's arguments for a function of type sig, boxing
+// where a parameter is an interface and gathering variadic ones in a slice.
+func (b *fb) callArgs(e *ast.CallExpr, sig *types.Signature) []Expr {
+	n := sig.Params().Len()
+	var args, extra []Expr
+	for i, a := range e.Args {
+		if sig.Variadic() && i >= n-1 && !e.Ellipsis.IsValid() {
+			elem := sig.Params().At(n - 1).Type().(*types.Slice).Elem()
+			extra = append(extra, b.exprTo(a, elem))
+			continue
+		}
+		if i >= n {
+			b.l.fail(e, "this call (a function's results used directly as several arguments)")
+		}
+		args = append(args, b.exprTo(a, sig.Params().At(i).Type()))
+	}
+	if sig.Variadic() && !e.Ellipsis.IsValid() {
+		args = append(args, MkSeq{extra})
+	}
+	if len(args) != n {
+		b.l.fail(e, "this call (a function's results used directly as several arguments)")
+	}
+	return args
+}
+
+// resultTemps declares temporaries for a call's results.
+func (b *fb) resultTemps(at ast.Expr) (rets []string, out []Expr) {
+	if sig, ok := b.typeOf(at).(*types.Tuple); ok {
+		for i := 0; i < sig.Len(); i++ {
+			t := b.temp(b.l.zero(at, sig.At(i).Type()))
+			rets, out = append(rets, t), append(out, Local{t})
+		}
+	} else if tv := b.l.info.Types[at]; tv.Type != nil && !tv.IsVoid() {
+		t := b.temp(b.l.zero(at, tv.Type))
+		rets, out = append(rets, t), append(out, Local{t})
+	}
+	return rets, out
+}
+
+// dynCall calls a function value.
+func (b *fb) dynCall(e *ast.CallExpr, want int) []Expr {
+	sig, ok := b.typeOf(e.Fun).Underlying().(*types.Signature)
+	if !ok {
+		b.l.fail(e, "this call")
+	}
+	fv := b.temp(nilFunc())
+	b.emit(&Instr{Op: OpAssign, Dst: fv, X: b.expr(e.Fun)})
+	args := b.callArgs(e, sig)
+	rets, out := b.resultTemps(e)
+	b.checks = append(b.checks, Guard{Cond: Bin{"!=", Field{Local{fv}, "fn"}, Const{""}}, Msg: "invalid memory address or nil pointer dereference"})
+	b.emit(&Instr{Op: OpCall, X: Local{fv}, Args: args})
+	if len(rets) > 0 {
+		b.emit(&Instr{Op: OpResults, Rets: rets})
+	}
+	for len(out) < want {
+		out = append(out, nil)
+	}
+	return out
+}
+
+// assertExpr lowers x.(T) used for its value alone: it panics when x does
+// not hold a T.
+func (b *fb) assertExpr(e *ast.TypeAssertExpr) Expr {
+	t := b.typeOf(e.Type)
+	x := b.temp(nilIface())
+	b.emit(&Instr{Op: OpAssign, Dst: x, X: b.expr(e.X)})
+	out := b.temp(b.l.zero(e, t))
+	b.checks = append(b.checks, Guard{Cond: b.typeTest(Local{x}, t), Msg: "interface conversion: the value is not a " + b.l.tag(t)})
+	b.emit(&Instr{Op: OpAssign, Dst: out, X: b.asserted(Local{x}, t)})
+	return Local{out}
+}
+
+// assertOk lowers v, ok := x.(T).
+func (b *fb) assertOk(e *ast.TypeAssertExpr) (v, ok Expr) {
+	t := b.typeOf(e.Type)
+	x := b.temp(nilIface())
+	b.emit(&Instr{Op: OpAssign, Dst: x, X: b.expr(e.X)})
+	cond := b.typeTest(Local{x}, t)
+	return Cond{cond, b.asserted(Local{x}, t), Const{b.l.zero(e, t)}}, cond
+}
+
+func (b *fb) typeSwitch(s *ast.TypeSwitchStmt) {
+	if s.Init != nil {
+		b.stmt(s.Init)
+		b.pos(s)
+	}
+	var subject ast.Expr
+	switch a := s.Assign.(type) {
+	case *ast.ExprStmt:
+		subject = a.X.(*ast.TypeAssertExpr).X
+	case *ast.AssignStmt:
+		subject = a.Rhs[0].(*ast.TypeAssertExpr).X
+	}
+	x := b.temp(nilIface())
+	b.emit(&Instr{Op: OpAssign, Dst: x, X: b.expr(subject)})
+	lp := &loop{isSwitch: true}
+	b.loops = append(b.loops, lp)
+	var ends []int
+	var deflt *ast.CaseClause
+	clause := func(cc *ast.CaseClause, single types.Type) {
+		if obj, ok := b.l.info.Implicits[cc].(*types.Var); ok {
+			var v Expr = Local{x}
+			if single != nil {
+				v = b.asserted(Local{x}, single)
+			}
+			b.defineObj(obj, cc, v)
+		}
+		for _, st := range cc.Body {
+			b.stmt(st)
+		}
+		ends = append(ends, b.emit(&Instr{Op: OpJump}))
+	}
+	for _, c := range s.Body.List {
+		cc := c.(*ast.CaseClause)
+		if cc.List == nil {
+			deflt = cc
+			continue
+		}
+		b.pos(cc)
+		var cond Expr
+		var single types.Type
+		for _, te := range cc.List {
+			var one Expr
+			if b.isNil(te) {
+				one = Bin{"==", Field{Local{x}, "type"}, Const{""}}
+			} else {
+				one = b.typeTest(Local{x}, b.typeOf(te))
+				if len(cc.List) == 1 {
+					single = b.typeOf(te)
+				}
+			}
+			if cond == nil {
+				cond = one
+			} else {
+				cond = Bin{"||", cond, one}
+			}
+		}
+		br := b.emit(&Instr{Op: OpIf, X: cond})
+		clause(cc, single)
+		b.fn.Instrs[br].Else = b.here()
+	}
+	if deflt != nil {
+		b.pos(deflt)
+		clause(deflt, nil)
+	}
+	b.patch(ends, b.here())
+	b.patch(lp.brk, b.here())
+	b.loops = b.loops[:len(b.loops)-1]
+}
+
+// defineObj declares the local for obj and gives it its first value.
+func (b *fb) defineObj(obj *types.Var, at ast.Node, v Expr) {
+	if obj.Name() == "_" {
+		return
+	}
+	var zero Value = Ptr{}
+	if !b.l.escaped[obj] {
+		zero = b.l.zero(at, obj.Type())
+	}
+	name := b.declare(obj.Name(), zero)
+	b.names[obj] = name
+	if b.l.escaped[obj] {
+		b.emit(&Instr{Op: OpNew, Dst: name, X: v})
+		return
+	}
+	b.emit(&Instr{Op: OpAssign, Dst: name, X: v})
+}
+
+// sprintf lowers fmt.Sprintf(format, args...). Only %d, %s, %v, %t, %q and
+// %% are understood, on integers, strings, booleans and errors. With
+// lenient, a format outside that is kept as text (good enough for a panic
+// message).
+func (b *fb) sprintf(format ast.Expr, args []ast.Expr, lenient bool) Expr {
+	f, ok := b.constValue(format)
+	if !ok {
+		b.l.fail(format, "a format string that is not a constant")
+	}
+	text := f.(string)
+	if lenient {
+		if _, problem := b.sprintfCheck(text, args); problem != "" {
+			legacy := Sprintf{Format: text}
+			for _, a := range args {
+				legacy.Args = append(legacy.Args, b.expr(a))
+			}
+			return legacy
+		}
+	}
+	return b.sprintfText(text, format, args, nil)
+}
+
+// sprintfCheck works out how each argument is formatted, or says why the
+// format cannot be translated.
+func (b *fb) sprintfCheck(text string, args []ast.Expr) (kinds []byte, problem string) {
+	pieces, problem := formatPieces(text)
+	if problem != "" {
+		return nil, problem
+	}
+	n := 0
+	for _, p := range pieces {
+		if p.verb != 0 {
+			n++
+		}
+	}
+	if n != len(args) {
+		return nil, "a format whose verbs do not match its arguments"
+	}
+	kinds = []byte{}
+	for _, a := range args {
+		t := b.typeOf(a)
+		basic, isBasic := t.Underlying().(*types.Basic)
+		switch {
+		case isBasic && basic.Info()&types.IsInteger != 0:
+			kinds = append(kinds, 'i')
+		case isBasic && basic.Info()&types.IsString != 0:
+			kinds = append(kinds, 's')
+		case isBasic && basic.Info()&types.IsBoolean != 0:
+			kinds = append(kinds, 'b')
+		case types.Implements(t, errorType.Underlying().(*types.Interface)):
+			kinds = append(kinds, 'e')
+		default:
+			return nil, "formatting a value of type " + b.l.tag(t) + " (only integers, strings, booleans and errors can be formatted)"
+		}
+	}
+	return kinds, ""
+}
+
+// sprintfText builds the formatted string. An argument that is an error is
+// replaced by its Error() text; first, when given, is the already evaluated
+// first such argument.
+func (b *fb) sprintfText(text string, at ast.Expr, args []ast.Expr, first Expr) Expr {
+	kinds, problem := b.sprintfCheck(text, args)
+	if problem != "" {
+		b.l.fail(at, "%s", problem)
+	}
+	out := Sprintf{Format: text, Kinds: kinds}
+	for i, a := range args {
+		if kinds[i] != 'e' {
+			out.Args = append(out.Args, b.expr(a))
+			continue
+		}
+		var err Expr
+		if first != nil && b.sameAsFirstError(args, i) {
+			err = first
+		} else {
+			err = b.conv(b.expr(a), b.typeOf(a), errorType)
+		}
+		out.Args = append(out.Args, b.errorText(err, errorType, a))
+		out.Kinds[i] = 's'
+	}
+	return out
+}
+
+// sameAsFirstError reports whether argument i is the %w operand errorf has
+// already evaluated. errorf turns the first %w into %v, and the operand is
+// the error argument at that position; evaluating it twice would run its
+// side effects twice.
+func (b *fb) sameAsFirstError(args []ast.Expr, i int) bool { return b.wrapArg == args[i] }
+
+type fmtPiece struct {
+	text string
+	verb byte // 0 for literal text
+}
+
+// formatPieces splits a format string into text and verbs.
+func formatPieces(format string) (pieces []fmtPiece, problem string) {
+	var text strings.Builder
+	flush := func() {
+		if text.Len() > 0 {
+			pieces = append(pieces, fmtPiece{text: text.String()})
+			text.Reset()
+		}
+	}
+	for i := 0; i < len(format); i++ {
+		if format[i] != '%' {
+			text.WriteByte(format[i])
+			continue
+		}
+		i++
+		if i == len(format) {
+			return nil, "a format that ends in %"
+		}
+		switch format[i] {
+		case '%':
+			text.WriteByte('%')
+		case 'd', 's', 'v', 't', 'q':
+			flush()
+			pieces = append(pieces, fmtPiece{verb: format[i]})
+		default:
+			return nil, "the format verb %" + string(format[i])
+		}
+	}
+	flush()
+	return pieces, ""
+}
+
+var _ = token.NoPos

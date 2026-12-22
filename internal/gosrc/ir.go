@@ -234,7 +234,10 @@ type (
 	Sprintf struct {
 		Format string
 		Args   []Expr
+		Kinds  []byte // per argument: i, s or b; nil for a panic-only message
 	}
+	// Cond is C ? A : B.
+	Cond struct{ C, A, B Expr }
 	// Read is a direct read of shared memory, allowed in invariants only.
 	Read struct{ Loc *Loc }
 	// MkMap is the contents of a new map.
@@ -434,7 +437,8 @@ type Program struct {
 	Funcs      map[string]*Func
 	Order      []string
 	Invariants []*Invariant
-	Heap       map[string]Value // objects that exist at start
+	Heap       map[string]Value  // objects that exist at start
+	HeapNames  map[string]string // heap objects that are package-level variables
 	Chans      map[string]chanState
 	MainN      int // objects main's goroutine created during initialisation
 	Labels     map[string]*Instr
@@ -535,6 +539,10 @@ func walkExpr(x Expr, fn func(Expr)) {
 		for _, e := range x.Args {
 			walkExpr(e, fn)
 		}
+	case Cond:
+		walkExpr(x.C, fn)
+		walkExpr(x.A, fn)
+		walkExpr(x.B, fn)
 	case Read:
 		walkExpr(x.Loc.Ptr, fn)
 		path(x.Loc.Path)
@@ -631,7 +639,9 @@ func substLocal(x Expr, name string, with Expr) Expr {
 	case PtrAdd:
 		return PtrAdd{sub(x.X), path(x.Path)}
 	case Sprintf:
-		return Sprintf{x.Format, list(x.Args)}
+		return Sprintf{x.Format, list(x.Args), x.Kinds}
+	case Cond:
+		return Cond{sub(x.C), sub(x.A), sub(x.B)}
 	case Read:
 		return Read{&Loc{Kind: x.Loc.Kind, Name: x.Loc.Name, Ptr: sub(x.Loc.Ptr), Path: path(x.Loc.Path), Header: x.Loc.Header, Map: x.Loc.Map}}
 	case MkMap:

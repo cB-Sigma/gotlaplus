@@ -46,7 +46,7 @@ func (em *emitter) global(name string) string {
 	if n, ok := em.gname[name]; ok {
 		return n
 	}
-	n := name
+	n := strings.ReplaceAll(name, ".", "_")
 	if reserved[n] || strings.ToUpper(n) == n && len(n) > 1 {
 		n += "_"
 	}
@@ -298,7 +298,38 @@ func (em *emitter) x(e Expr, fr string) string {
 	case PtrAdd:
 		return "PtrAt(" + em.x(e.X, fr) + ", " + em.pathSeq(e.Path, fr) + ")"
 	case Sprintf:
-		return tlaString(e.Format)
+		if e.Kinds == nil {
+			return tlaString(e.Format)
+		}
+		pieces, _ := formatPieces(e.Format)
+		var parts []string
+		n := 0
+		for _, p := range pieces {
+			if p.verb == 0 {
+				parts = append(parts, tlaString(p.text))
+				continue
+			}
+			a := em.x(e.Args[n], fr)
+			switch e.Kinds[n] {
+			case 'i':
+				parts = append(parts, "ToString("+a+")")
+			case 'b':
+				parts = append(parts, "(IF "+a+" THEN \"true\" ELSE \"false\")")
+			default:
+				if p.verb == 'q' {
+					parts = append(parts, "\"\\\"\"", a, "\"\\\"\"")
+				} else {
+					parts = append(parts, a)
+				}
+			}
+			n++
+		}
+		if len(parts) == 0 {
+			return "\"\""
+		}
+		return "(" + strings.Join(parts, " \\o ") + ")"
+	case Cond:
+		return "(IF " + em.x(e.C, fr) + " THEN " + em.x(e.A, fr) + " ELSE " + em.x(e.B, fr) + ")"
 	case Read:
 		return em.read(e.Loc, fr)
 	case MkMap:
@@ -366,6 +397,15 @@ func (em *emitter) frameCall(fn string, args []string) string {
 		return name
 	}
 	return name + "(" + strings.Join(args, ", ") + ")"
+}
+
+// callee is the frame an instruction's call starts in.
+func (em *emitter) callee(in *Instr) string {
+	if in.Fn != "" {
+		return em.frameCall(in.Fn, em.args(in.Args))
+	}
+	fv := em.x(in.X, "f")
+	return "NewFrame(" + fv + ".fn, " + fv + ".env \\o <<" + strings.Join(em.args(in.Args), ", ") + ">>)"
 }
 
 func (em *emitter) args(xs []Expr) []string {
@@ -437,7 +477,7 @@ func (em *emitter) instr(f *Func, in *Instr) string {
 	case OpIf:
 		body = em.step("IF "+em.x(in.X, "f")+" THEN "+next+" ELSE "+em.label(f, in.Else), nil, "")
 	case OpCall:
-		body = conj("routines' = Call(g, "+frameWith(next)+", "+em.frameCall(in.Fn, em.args(in.Args))+")", em.unchanged())
+		body = conj("routines' = Call(g, "+frameWith(next)+", "+em.callee(in)+")", em.unchanged())
 	case OpResults:
 		var upd []string
 		for i, r := range in.Rets {
@@ -447,9 +487,13 @@ func (em *emitter) instr(f *Func, in *Instr) string {
 	case OpRet:
 		body = em.step(`"return"`, nil, "", "!.ret = <<"+strings.Join(em.args(in.Args), ", ")+">>")
 	case OpGo:
-		body = conj("routines' = Spawn(g, "+frameWith(next)+", "+em.frameCall(in.Fn, em.args(in.Args))+")", em.unchanged())
+		body = conj("routines' = Spawn(g, "+frameWith(next)+", "+em.callee(in)+")", em.unchanged())
 	case OpDefer:
 		d := "[fn |-> " + tlaString(in.Fn) + ", args |-> <<" + strings.Join(em.args(in.Args), ", ") + ">>]"
+		if in.Fn == "" {
+			fv := em.x(in.X, "f")
+			d = "[fn |-> " + fv + ".fn, args |-> " + fv + ".env \\o <<" + strings.Join(em.args(in.Args), ", ") + ">>]"
+		}
 		body = em.step(next, nil, "", "!.defers = Append(@, "+d+")")
 	case OpNew:
 		body = conj("routines' = Bump(g, "+frameWith(next, "!."+in.Dst+" = [id |-> NewId(g), path |-> <<>>]")+")",
