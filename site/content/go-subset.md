@@ -7,7 +7,7 @@ order: 2
 `gotlaplus check` translates a subset of Go. When it meets something outside the subset it stops with the file and line and checks nothing:
 
 ```
-cache.go:3:5: cannot translate the type map[string]bool
+handler.go:9:6: cannot translate the type error
 ```
 
 It never skips a construct silently.
@@ -20,6 +20,7 @@ It never skips a construct silently.
 | `bool`, `string` | As in Go. Strings can be compared and concatenated, not indexed. |
 | Structs, arrays | Values, copied on assignment. |
 | Slices | Values. `append`, `len`, indexing and `s[a:b]` work, but two slices never share a backing array. |
+| Maps with integer, string or boolean keys | References, as in Go. Reads, writes, `v, ok := m[k]`, `delete`, `len`, literals and `make` work. Writing to a nil map is a panic. `range` tries every order of the keys present when the loop starts. |
 | Pointers, `&x`, `new`, `&T{...}` | Pointers into a heap. A nil dereference is a panic. |
 | Functions, methods, multiple results, named results | Calls with a stack, as in Go. |
 | `defer` | Runs when the function returns, last one first. |
@@ -37,7 +38,7 @@ It never skips a construct silently.
 
 ## Refused
 
-- Maps.
+- Maps whose keys are not integers, strings or booleans.
 - Interfaces, including `error`, and type switches.
 - Function values, and closures other than `go func() { ... }()`, `defer func() { ... }()` and the argument of `sync.Once.Do`.
 - Floating-point numbers.
@@ -59,7 +60,7 @@ A read and a write of shared memory are always separate steps. `count++` on a sh
 
 In every state gotlaplus looks at what each goroutine will do next. If two of them are about to touch the same memory and at least one is a write, that is reported as a data race: both steps could happen now, so nothing orders them.
 
-"The same memory" is a variable, a struct field or an array or slice element. Two goroutines writing different fields of one struct, or different elements of one slice, do not race. Reading a slice's length does not race with writing one of its elements.
+"The same memory" is a variable, a struct field, an array or slice element, or a whole map: Go maps are not safe for concurrent use even on different keys. Two goroutines writing different fields of one struct, or different elements of one slice, do not race. Reading a slice's length does not race with writing one of its elements.
 
 ## What is not modelled
 

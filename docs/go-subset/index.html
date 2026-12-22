@@ -59,7 +59,7 @@
     <h1>What Go it understands</h1>
     <p class="lede">The subset of Go that gotlaplus check translates, how each part is modelled, and what it refuses.</p>
     <p><code>gotlaplus check</code> translates a subset of Go. When it meets something outside the subset it stops with the file and line and checks nothing:</p>
-<pre><code>cache.go:3:5: cannot translate the type map[string]bool
+<pre><code>handler.go:9:6: cannot translate the type error
 </code></pre>
 <p>It never skips a construct silently.</p>
 <h2 id="understood">Understood</h2>
@@ -86,6 +86,10 @@
 <tr>
 <td>Slices</td>
 <td>Values. <code>append</code>, <code>len</code>, indexing and <code>s[a:b]</code> work, but two slices never share a backing array.</td>
+</tr>
+<tr>
+<td>Maps with integer, string or boolean keys</td>
+<td>References, as in Go. Reads, writes, <code>v, ok := m[k]</code>, <code>delete</code>, <code>len</code>, literals and <code>make</code> work. Writing to a nil map is a panic. <code>range</code> tries every order of the keys present when the loop starts.</td>
 </tr>
 <tr>
 <td>Pointers, <code>&amp;x</code>, <code>new</code>, <code>&amp;T{...}</code></td>
@@ -147,7 +151,7 @@
 </table>
 <h2 id="refused">Refused</h2>
 <ul>
-<li>Maps.</li>
+<li>Maps whose keys are not integers, strings or booleans.</li>
 <li>Interfaces, including <code>error</code>, and type switches.</li>
 <li>Function values, and closures other than <code>go func() { ... }()</code>, <code>defer func() { ... }()</code> and the argument of <code>sync.Once.Do</code>.</li>
 <li>Floating-point numbers.</li>
@@ -163,7 +167,7 @@
 <p>A read and a write of shared memory are always separate steps. <code>count++</code> on a shared <code>count</code> is a read followed by a write, and another goroutine can run in between. That is how lost updates are found.</p>
 <h2 id="data-races">Data races</h2>
 <p>In every state gotlaplus looks at what each goroutine will do next. If two of them are about to touch the same memory and at least one is a write, that is reported as a data race: both steps could happen now, so nothing orders them.</p>
-<p>&quot;The same memory&quot; is a variable, a struct field or an array or slice element. Two goroutines writing different fields of one struct, or different elements of one slice, do not race. Reading a slice's length does not race with writing one of its elements.</p>
+<p>&quot;The same memory&quot; is a variable, a struct field, an array or slice element, or a whole map: Go maps are not safe for concurrent use even on different keys. Two goroutines writing different fields of one struct, or different elements of one slice, do not race. Reading a slice's length does not race with writing one of its elements.</p>
 <h2 id="what-is-not-modelled">What is not modelled</h2>
 <ul>
 <li><strong>Time.</strong> There is no clock. A timeout can fire at any moment and a sleep takes no time.</li>

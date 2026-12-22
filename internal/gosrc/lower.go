@@ -488,6 +488,12 @@ func (l *lowerer) zero(at ast.Node, t types.Type) Value {
 		return s
 	case *types.Chan:
 		return Chan{}
+	case *types.Map:
+		if basic, ok := u.Key().Underlying().(*types.Basic); !ok || basic.Info()&(types.IsInteger|types.IsString|types.IsBoolean) == 0 {
+			l.fail(at, "a map with keys of type %s (keys must be integers, strings or booleans)", types.TypeString(u.Key(), types.RelativeTo(l.pkg)))
+		}
+		l.zero(at, u.Elem())
+		return Ptr{} // a map variable refers to a heap object; nil until made
 	}
 	l.fail(at, "the type %s", types.TypeString(t, types.RelativeTo(l.pkg)))
 	return nil
@@ -701,7 +707,7 @@ func (b *fb) fuseLoads() {
 	dead := map[string]bool{}
 	changed := false
 	for i, in := range ins {
-		if in.Op != OpLoad || !in.Loc.shared() || in.Next != i+1 || i+1 >= len(ins) {
+		if in.Op != OpLoad || in.Ok != "" || !in.Loc.shared() || in.Next != i+1 || i+1 >= len(ins) {
 			continue
 		}
 		next := ins[i+1]
@@ -854,16 +860,19 @@ func (b *fb) loc(e ast.Expr) *Loc {
 			b.l.fail(e, "a field promoted from an embedded struct")
 		}
 		base := b.base(e.X)
-		return &Loc{Kind: base.Kind, Name: base.Name, Ptr: base.Ptr, Path: append(append([]PathElem(nil), base.Path...), PathElem{Field: e.Sel.Name})}
+		return &Loc{Kind: base.Kind, Name: base.Name, Ptr: base.Ptr, Map: base.Map, Path: append(append([]PathElem(nil), base.Path...), PathElem{Field: e.Sel.Name})}
 	case *ast.IndexExpr:
-		switch b.l.info.Types[e.X].Type.Underlying().(type) {
+		switch u := b.l.info.Types[e.X].Type.Underlying().(type) {
 		case *types.Array, *types.Slice:
+		case *types.Map:
+			m := b.expr(e.X)
+			return &Loc{Kind: LPtr, Ptr: m, Map: true, Path: []PathElem{{Key: b.expr(e.Index), Zero: b.l.zero(e, u.Elem())}}}
 		default:
 			b.l.fail(e, "indexing a %s", b.l.info.Types[e.X].Type)
 		}
 		base := b.base(e.X)
 		i := b.expr(e.Index)
-		return &Loc{Kind: base.Kind, Name: base.Name, Ptr: base.Ptr, Path: append(append([]PathElem(nil), base.Path...), PathElem{Index: i})}
+		return &Loc{Kind: base.Kind, Name: base.Name, Ptr: base.Ptr, Map: base.Map, Path: append(append([]PathElem(nil), base.Path...), PathElem{Index: i})}
 	case *ast.StarExpr:
 		return b.deref(b.expr(e.X))
 	}
@@ -923,6 +932,9 @@ func (b *fb) load(l *Loc, zero Value) Expr {
 }
 
 func (b *fb) store(l *Loc, v Expr) {
+	if l.Map {
+		b.checks = append(b.checks, Guard{Cond: Bin{"!=", l.Ptr, Const{Ptr{}}}, Msg: "assignment to entry in nil map"})
+	}
 	b.boundsChecks(l)
 	if l.Kind == LLocal && len(l.Path) == 0 {
 		b.emit(&Instr{Op: OpAssign, Dst: l.Name, X: v})
@@ -937,7 +949,7 @@ func (b *fb) boundsChecks(l *Loc) {
 		return
 	}
 	for i, p := range l.Path {
-		if p.Field != "" {
+		if p.Index == nil {
 			continue
 		}
 		prefix := &Loc{Kind: l.Kind, Name: l.Name, Ptr: l.Ptr, Path: l.Path[:i]}
@@ -1008,7 +1020,7 @@ func (b *fb) expr(e ast.Expr) Expr {
 		if _, isStr := b.l.info.Types[e.X].Type.Underlying().(*types.Basic); isStr {
 			b.l.fail(e, "indexing a string")
 		}
-		if b.addressable(e.X) {
+		if _, isMap := b.l.info.Types[e.X].Type.Underlying().(*types.Map); isMap || b.addressable(e.X) {
 			return b.load(b.loc(e), b.zeroOf(e))
 		}
 		x, i := b.expr(e.X), b.expr(e.Index)
@@ -1119,7 +1131,22 @@ func (b *fb) binary(e *ast.BinaryExpr) Expr {
 		b.fn.Instrs[br].Else = b.here()
 		return Local{t}
 	}
-	x, y := b.expr(e.X), b.expr(e.Y)
+	// nil takes its type from the other operand.
+	isNil := func(x ast.Expr) bool {
+		id, ok := x.(*ast.Ident)
+		return ok && id.Name == "nil" && b.l.info.Types[x].IsNil()
+	}
+	var x, y Expr
+	switch {
+	case isNil(e.X):
+		y = b.expr(e.Y)
+		x = Const{b.zeroOf(e.Y)}
+	case isNil(e.Y):
+		x = b.expr(e.X)
+		y = Const{b.zeroOf(e.X)}
+	default:
+		x, y = b.expr(e.X), b.expr(e.Y)
+	}
 	op := e.Op.String()
 	t := b.l.info.Types[e.X].Type
 	if basic, ok := t.Underlying().(*types.Basic); ok {
@@ -1163,6 +1190,15 @@ func (b *fb) composite(e *ast.CompositeLit) Expr {
 			vals[i] = b.expr(el)
 		}
 		return MkRec{Keys: zero.Keys, Vals: vals}
+	case *types.Map:
+		var keys, vals []Expr
+		for _, el := range e.Elts {
+			kv := el.(*ast.KeyValueExpr)
+			keys, vals = append(keys, b.expr(kv.Key)), append(vals, b.expr(kv.Value))
+		}
+		dst := b.temp(Ptr{})
+		b.emit(&Instr{Op: OpNew, Dst: dst, X: MkMap{keys, vals}})
+		return Local{dst}
 	case *types.Slice, *types.Array:
 		var elems []Expr
 		for _, el := range e.Elts {
@@ -1324,6 +1360,9 @@ func (b *fb) builtin(name string, e *ast.CallExpr) []Expr {
 		if _, isChan := b.l.info.Types[e.Args[0]].Type.Underlying().(*types.Chan); isChan {
 			b.l.fail(e, "len of a channel")
 		}
+		if _, isMap := b.l.info.Types[e.Args[0]].Type.Underlying().(*types.Map); isMap {
+			return []Expr{b.load(&Loc{Kind: LPtr, Ptr: b.expr(e.Args[0]), Map: true, Path: []PathElem{{Pseudo: "len"}}}, 0)}
+		}
 		if _, isSlice := b.l.info.Types[e.Args[0]].Type.Underlying().(*types.Slice); isSlice && b.addressable(e.Args[0]) && !b.inv {
 			if l := b.loc(e.Args[0]); l.shared() {
 				// Reading the length does not touch the elements.
@@ -1357,6 +1396,11 @@ func (b *fb) builtin(name string, e *ast.CallExpr) []Expr {
 			return []Expr{Local{dst}}
 		case *types.Slice:
 			return []Expr{Repeat{N: b.expr(e.Args[1]), V: Const{b.l.zero(e, u.Elem())}}}
+		case *types.Map:
+			b.l.zero(e, t)
+			dst := b.temp(Ptr{})
+			b.emit(&Instr{Op: OpNew, Dst: dst, X: MkMap{}})
+			return []Expr{Local{dst}}
 		}
 		b.l.fail(e, "make(%s)", types.TypeString(t, types.RelativeTo(b.l.pkg)))
 	case "new":
@@ -1368,6 +1412,11 @@ func (b *fb) builtin(name string, e *ast.CallExpr) []Expr {
 		return []Expr{nil}
 	case "close":
 		b.emit(&Instr{Op: OpClose, X: b.expr(e.Args[0])})
+		return []Expr{nil}
+	case "delete":
+		u := b.l.info.Types[e.Args[0]].Type.Underlying().(*types.Map)
+		m := b.expr(e.Args[0])
+		b.emit(&Instr{Op: OpDelete, Loc: &Loc{Kind: LPtr, Ptr: m, Map: true, Path: []PathElem{{Key: b.expr(e.Args[1]), Zero: b.l.zero(e, u.Elem())}}}})
 		return []Expr{nil}
 	case "print", "println":
 		return []Expr{nil}
@@ -1813,6 +1862,17 @@ func (b *fb) assign(s *ast.AssignStmt) {
 			return
 		}
 	}
+	if len(s.Lhs) == 2 && len(s.Rhs) == 1 {
+		if ix, ok := s.Rhs[0].(*ast.IndexExpr); ok {
+			if u, isMap := b.l.info.Types[ix.X].Type.Underlying().(*types.Map); isMap {
+				v, okv := b.temp(b.l.zero(ix, u.Elem())), b.temp(false)
+				b.emit(&Instr{Op: OpLoad, Dst: v, Ok: okv, Loc: b.loc(ix)})
+				set(s.Lhs[0], Local{v})
+				set(s.Lhs[1], Local{okv})
+				return
+			}
+		}
+	}
 	if len(s.Lhs) > 1 && len(s.Rhs) == 1 {
 		call, ok := s.Rhs[0].(*ast.CallExpr)
 		if !ok {
@@ -1925,6 +1985,36 @@ func (b *fb) rangeStmt(s *ast.RangeStmt, label string) {
 		b.patch(lp.cont, b.here())
 		j := b.emit(&Instr{Op: OpJump})
 		b.fn.Instrs[j].Next = head
+		b.fn.Instrs[br].Else = b.here()
+		b.patch(lp.brk, b.here())
+		b.loops = b.loops[:len(b.loops)-1]
+		return
+	}
+	if u, isMap := t.(*types.Map); isMap {
+		// Go visits map entries in no fixed order, so every order is tried.
+		// The keys are those present when the loop starts; one that is
+		// deleted before its turn is skipped.
+		m := b.temp(Ptr{})
+		b.emit(&Instr{Op: OpAssign, Dst: m, X: b.expr(s.X)})
+		rem := b.temp(SetVal{})
+		b.emit(&Instr{Op: OpLoad, Dst: rem, Loc: &Loc{Kind: LPtr, Ptr: Local{m}, Map: true, Path: []PathElem{{Pseudo: "keys"}}}})
+		k := b.temp(b.l.zero(s, u.Key()))
+		v, present := b.temp(b.l.zero(s, u.Elem())), b.temp(false)
+		head := b.here()
+		br := b.emit(&Instr{Op: OpIf, X: Un{"!", SetEmpty{Local{rem}}}})
+		b.emit(&Instr{Op: OpChooseFrom, Dst: k, X: Local{rem}})
+		b.emit(&Instr{Op: OpAssign, Dst: rem, X: SetWithout{Local{rem}, Local{k}}})
+		b.emit(&Instr{Op: OpLoad, Dst: v, Ok: present, Loc: &Loc{Kind: LPtr, Ptr: Local{m}, Map: true, Path: []PathElem{{Key: Local{k}, Zero: b.l.zero(s, u.Elem())}}}})
+		skip := b.emit(&Instr{Op: OpIf, X: Local{present}})
+		setVar(s.Key, Local{k})
+		setVar(s.Value, Local{v})
+		b.loops = append(b.loops, lp)
+		b.block(s.Body)
+		b.pos(s)
+		b.patch(lp.cont, b.here())
+		j := b.emit(&Instr{Op: OpJump})
+		b.fn.Instrs[j].Next = head
+		b.fn.Instrs[skip].Else = head
 		b.fn.Instrs[br].Else = b.here()
 		b.patch(lp.brk, b.here())
 		b.loops = b.loops[:len(b.loops)-1]

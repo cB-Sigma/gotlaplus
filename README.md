@@ -129,12 +129,12 @@ A subset. Anything outside it is refused with the file and line, and nothing
 is checked:
 
 ```
-cache.go:3:5: cannot translate the type map[string]bool
+handler.go:9:6: cannot translate the type error
 ```
 
 | Understood | Not yet |
 | --- | --- |
-| `int`, `bool`, `string`, structs, arrays, slices, pointers | maps, interfaces, floats, generics |
+| `int`, `bool`, `string`, structs, arrays, slices, maps, pointers | interfaces (including `error`), floats, generics |
 | functions, methods, multiple results, `defer` | function values, closures other than `go func(){}()` and `defer func(){}()`, `recover` |
 | `go`, channels, `select`, `close`, `range` over a channel | `context`, `sync/atomic`, timers other than `<-time.After(...)` in a `select` |
 | `sync.Mutex`, `RWMutex`, `WaitGroup`, `Once`, `Cond` | `sync.Map`, `sync.Pool`, other packages |
@@ -185,6 +185,8 @@ not a proof for other sizes or for the parts of Go the translator simplifies:
 
 - Integers do not overflow.
 - Slices are values. Two slices never share a backing array.
+- Map keys must be integers, strings or booleans. `range` over a map tries
+  every order of the keys that were present when the loop started.
 - `<-time.After(...)` in a `select` can fire at any moment. `time.Sleep` does
   nothing.
 - Goroutines keep running after `main` returns, so that one stuck for ever is
@@ -194,7 +196,7 @@ not a proof for other sizes or for the parts of Go the translator simplifies:
 - The number of states grows quickly. A few goroutines with a handful of steps
   each take seconds; much more can take minutes or not finish.
 
-The translator is new. What backs it: 38 Go programs that TLC and the built-in
+The translator is new. What backs it: 44 Go programs that TLC and the built-in
 search must agree on (verdict, shortest counterexample, state count), and a
 test that damages the generated TLA+ in six ways and requires each to be
 noticed. If it gives you a wrong answer, please open an issue with the file.

@@ -39,6 +39,57 @@ type Ptr struct {
 // Chan is a channel reference. The zero Chan is the nil channel.
 type Chan struct{ ID string }
 
+// MapVal is the contents of a Go map, with keys in a canonical order. A map
+// variable holds a Ptr to a heap object whose value is a MapVal.
+type MapVal struct{ Keys, Vals []Value }
+
+// SetVal is a set of values in a canonical order. Go has no sets; the
+// translator uses one for the keys a range over a map has still to visit.
+type SetVal []Value
+
+func keyOf(v Value) string {
+	var b strings.Builder
+	encode(&b, v)
+	return b.String()
+}
+
+func (m MapVal) find(k Value) int {
+	want := keyOf(k)
+	for i, key := range m.Keys {
+		if keyOf(key) == want {
+			return i
+		}
+	}
+	return -1
+}
+
+func (m MapVal) with(k, v Value) MapVal {
+	out := MapVal{Keys: append([]Value(nil), m.Keys...), Vals: append([]Value(nil), m.Vals...)}
+	if i := m.find(k); i >= 0 {
+		out.Vals[i] = v
+		return out
+	}
+	out.Keys, out.Vals = append(out.Keys, k), append(out.Vals, v)
+	idx := make([]int, len(out.Keys))
+	for i := range idx {
+		idx[i] = i
+	}
+	sort.Slice(idx, func(a, b int) bool { return keyOf(out.Keys[idx[a]]) < keyOf(out.Keys[idx[b]]) })
+	sorted := MapVal{}
+	for _, i := range idx {
+		sorted.Keys, sorted.Vals = append(sorted.Keys, out.Keys[i]), append(sorted.Vals, out.Vals[i])
+	}
+	return sorted
+}
+
+func (m MapVal) without(k Value) MapVal {
+	i := m.find(k)
+	if i < 0 {
+		return m
+	}
+	return MapVal{Keys: append(append([]Value(nil), m.Keys[:i]...), m.Keys[i+1:]...), Vals: append(append([]Value(nil), m.Vals[:i]...), m.Vals[i+1:]...)}
+}
+
 // GID is a goroutine's ID held as a value, as in a Cond's list of waiters.
 type GID string
 
@@ -96,6 +147,22 @@ func encode(b *strings.Builder, v Value) {
 			fmt.Fprintf(b, "/%v", p)
 		}
 		b.WriteByte(';')
+	case MapVal:
+		b.WriteString("M{")
+		for i, k := range v.Keys {
+			encode(b, k)
+			b.WriteByte(':')
+			encode(b, v.Vals[i])
+			b.WriteByte(',')
+		}
+		b.WriteByte('}')
+	case SetVal:
+		b.WriteString("S[")
+		for _, e := range v {
+			encode(b, e)
+			b.WriteByte(',')
+		}
+		b.WriteByte(']')
 	case GID:
 		b.WriteString("g")
 		b.WriteString(string(v))
@@ -170,12 +237,21 @@ type (
 	}
 	// Read is a direct read of shared memory, allowed in invariants only.
 	Read struct{ Loc *Loc }
+	// MkMap is the contents of a new map.
+	MkMap struct{ Keys, Vals []Expr }
+	// SetEmpty reports whether a set has no elements.
+	SetEmpty struct{ X Expr }
+	// SetWithout is the set X with E removed.
+	SetWithout struct{ X, E Expr }
 )
 
-// PathElem selects a field or an index.
+// PathElem selects a field, an index, or an entry of a map.
 type PathElem struct {
-	Field string
-	Index Expr // when Field is empty
+	Field  string
+	Index  Expr   // an array or slice index
+	Key    Expr   // a map key
+	Zero   Value  // what a missing map key reads as
+	Pseudo string // "len" or "keys" of a map
 }
 
 type LocKind int
@@ -195,6 +271,9 @@ type Loc struct {
 	// Header marks a read of a slice's length only. It does not conflict
 	// with a write to one of the slice's elements.
 	Header bool
+	// Map marks an access to a map. The whole map counts as one piece of
+	// memory: Go maps are not safe for concurrent use even on different keys.
+	Map bool
 }
 
 func (l *Loc) shared() bool { return l.Kind != LLocal }
@@ -202,21 +281,23 @@ func (l *Loc) shared() bool { return l.Kind != LLocal }
 type Op int
 
 const (
-	OpAssign   Op = iota // Dst = X
-	OpLoad               // Dst = *Loc
-	OpStore              // *Loc = X
-	OpJump               // goto Next
-	OpIf                 // if X goto Next else goto Else
-	OpCall               // Rets = Fn(Args)
-	OpRet                // return Args
-	OpGo                 // go Fn(Args)
-	OpDefer              // defer Fn(Args)
-	OpNew                // Dst = pointer to a new heap object holding X
-	OpMakeChan           // Dst = make(chan, X)
-	OpPanic              // panic(X)
-	OpChoose             // Dst = any of 0..X-1
-	OpPick               // call any of Alts (API mode)
-	OpResults            // Rets = the results of the call that just returned
+	OpAssign     Op = iota // Dst = X
+	OpLoad                 // Dst = *Loc
+	OpStore                // *Loc = X
+	OpJump                 // goto Next
+	OpIf                   // if X goto Next else goto Else
+	OpCall                 // Rets = Fn(Args)
+	OpRet                  // return Args
+	OpGo                   // go Fn(Args)
+	OpDefer                // defer Fn(Args)
+	OpNew                  // Dst = pointer to a new heap object holding X
+	OpMakeChan             // Dst = make(chan, X)
+	OpPanic                // panic(X)
+	OpChoose               // Dst = any of 0..X-1
+	OpPick                 // call any of Alts (API mode)
+	OpResults              // Rets = the results of the call that just returned
+	OpDelete               // delete the map entry at Loc
+	OpChooseFrom           // Dst = any element of the set X
 
 	OpLock
 	OpUnlock
@@ -268,6 +349,7 @@ type Instr struct {
 	Next   int    // index of the instruction that follows
 	Else   int    // OpIf: the false branch; OpSelect: the default branch, or -1
 	Dst    string
+	Ok     string // OpLoad of a map entry: whether the key was present
 	X      Expr
 	Loc    *Loc
 	Fn     string
@@ -290,7 +372,7 @@ func (in *Instr) Visible() bool {
 		return in.reads
 	case OpJump, OpCall, OpRet, OpGo, OpDefer, OpNew, OpMakeChan, OpPanic, OpResults:
 		return false
-	case OpLoad, OpStore:
+	case OpLoad, OpStore, OpDelete:
 		return in.Loc.shared()
 	}
 	return true
@@ -302,7 +384,7 @@ func (in *Instr) access() (loc *Loc, write, ok bool) {
 	switch in.Op {
 	case OpLoad:
 		return in.Loc, false, in.Loc.shared()
-	case OpStore:
+	case OpStore, OpDelete:
 		return in.Loc, true, in.Loc.shared()
 	case OpAssign, OpIf:
 		walkExpr(in.X, func(x Expr) {
@@ -403,6 +485,7 @@ func walkExpr(x Expr, fn func(Expr)) {
 	path := func(p []PathElem) {
 		for _, el := range p {
 			walkExpr(el.Index, fn)
+			walkExpr(el.Key, fn)
 		}
 	}
 	switch x := x.(type) {
@@ -455,6 +538,16 @@ func walkExpr(x Expr, fn func(Expr)) {
 	case Read:
 		walkExpr(x.Loc.Ptr, fn)
 		path(x.Loc.Path)
+	case MkMap:
+		for i := range x.Keys {
+			walkExpr(x.Keys[i], fn)
+			walkExpr(x.Vals[i], fn)
+		}
+	case SetEmpty:
+		walkExpr(x.X, fn)
+	case SetWithout:
+		walkExpr(x.X, fn)
+		walkExpr(x.E, fn)
 	}
 }
 
@@ -468,6 +561,7 @@ func (in *Instr) exprs(fn func(Expr)) {
 		walkExpr(in.Loc.Ptr, fn)
 		for _, el := range in.Loc.Path {
 			walkExpr(el.Index, fn)
+			walkExpr(el.Key, fn)
 		}
 	}
 	for _, c := range in.Cases {
@@ -485,9 +579,12 @@ func substLocal(x Expr, name string, with Expr) Expr {
 	path := func(p []PathElem) []PathElem {
 		out := make([]PathElem, len(p))
 		for i, el := range p {
-			out[i] = PathElem{Field: el.Field}
+			out[i] = el
 			if el.Index != nil {
 				out[i].Index = sub(el.Index)
+			}
+			if el.Key != nil {
+				out[i].Key = sub(el.Key)
 			}
 		}
 		return out
@@ -536,7 +633,13 @@ func substLocal(x Expr, name string, with Expr) Expr {
 	case Sprintf:
 		return Sprintf{x.Format, list(x.Args)}
 	case Read:
-		return Read{&Loc{Kind: x.Loc.Kind, Name: x.Loc.Name, Ptr: sub(x.Loc.Ptr), Path: path(x.Loc.Path)}}
+		return Read{&Loc{Kind: x.Loc.Kind, Name: x.Loc.Name, Ptr: sub(x.Loc.Ptr), Path: path(x.Loc.Path), Header: x.Loc.Header, Map: x.Loc.Map}}
+	case MkMap:
+		return MkMap{list(x.Keys), list(x.Vals)}
+	case SetEmpty:
+		return SetEmpty{sub(x.X)}
+	case SetWithout:
+		return SetWithout{sub(x.X), sub(x.E)}
 	}
 	return x
 }

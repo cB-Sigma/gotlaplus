@@ -335,16 +335,42 @@ func (e env) eval(x Expr) Value {
 		return fmt.Sprintf(x.Format, args...)
 	case Read:
 		return e.read(x.Loc)
+	case MkMap:
+		m := MapVal{}
+		for i := range x.Keys {
+			m = m.with(e.eval(x.Keys[i]), e.eval(x.Vals[i]))
+		}
+		return m
+	case SetEmpty:
+		return len(e.eval(x.X).(SetVal)) == 0
+	case SetWithout:
+		var out SetVal
+		drop := keyOf(e.eval(x.E))
+		for _, el := range e.eval(x.X).(SetVal) {
+			if keyOf(el) != drop {
+				out = append(out, el)
+			}
+		}
+		return out
 	}
 	panic(fmt.Sprintf("gosrc: cannot evaluate %T", x))
 }
 
+// mapKey and pseudo are path elements that only maps have.
+type mapKey struct{ key, zero Value }
+type pseudo string
+
 func (e env) path(p []PathElem) []any {
 	out := make([]any, len(p))
 	for i, el := range p {
-		if el.Field != "" {
+		switch {
+		case el.Field != "":
 			out[i] = el.Field
-		} else {
+		case el.Key != nil:
+			out[i] = mapKey{e.eval(el.Key), el.Zero}
+		case el.Pseudo != "":
+			out[i] = pseudo(el.Pseudo)
+		default:
 			out[i] = e.eval(el.Index).(int)
 		}
 	}
@@ -358,6 +384,20 @@ func getPath(v Value, path []any) Value {
 			v = v.(Rec).get(p)
 		case int:
 			v = v.(Seq)[p]
+		case mapKey:
+			m, _ := v.(MapVal) // a nil map reads as empty
+			if i := m.find(p.key); i >= 0 {
+				v = m.Vals[i]
+			} else {
+				v = p.zero
+			}
+		case pseudo:
+			m, _ := v.(MapVal)
+			if p == "len" {
+				v = len(m.Keys)
+			} else {
+				v = SetVal(append([]Value(nil), m.Keys...))
+			}
 		}
 	}
 	return v
@@ -375,6 +415,13 @@ func putPath(v Value, path []any, x Value) Value {
 		s := append(Seq(nil), v.(Seq)...)
 		s[p] = putPath(s[p], path[1:], x)
 		return s
+	case mapKey:
+		m := v.(MapVal)
+		old := p.zero
+		if i := m.find(p.key); i >= 0 {
+			old = m.Vals[i]
+		}
+		return m.with(p.key, putPath(old, path[1:], x))
 	}
 	panic("gosrc: bad path")
 }
@@ -529,7 +576,18 @@ func (m *Machine) simple(in *Instr) func(ns *State, g *goroutine, f *frame, e en
 		case OpAssign:
 			f.locals[in.Dst] = e.eval(in.X)
 		case OpLoad:
-			f.locals[in.Dst] = e.read(in.Loc)
+			if in.Dst != "" {
+				f.locals[in.Dst] = e.read(in.Loc)
+			}
+			if in.Ok != "" {
+				p := e.eval(in.Loc.Ptr).(Ptr)
+				m, _ := ns.heap[p.ID].(MapVal)
+				f.locals[in.Ok] = m.find(e.eval(in.Loc.Path[0].Key)) >= 0
+			}
+		case OpDelete:
+			if p := e.eval(in.Loc.Ptr).(Ptr); p.ID != "" {
+				ns.heap[p.ID] = ns.heap[p.ID].(MapVal).without(e.eval(in.Loc.Path[0].Key))
+			}
 		case OpStore:
 			e.write(in.Loc, e.eval(in.X))
 		case OpJump:
@@ -632,8 +690,18 @@ func (m *Machine) stepVisible(s *State, id string, ids []string) []succ {
 		return one(func(*State, *goroutine, *frame, env) string { return "" })
 	}
 	switch in.Op {
-	case OpLoad, OpStore, OpAssign, OpIf:
+	case OpLoad, OpStore, OpAssign, OpIf, OpDelete:
 		return []succ{m.guarded(s, id, in, m.simple(in))}
+	case OpChooseFrom:
+		var out []succ
+		for _, el := range e0.eval(in.X).(SetVal) {
+			out = append(out, m.guarded(s, id, in, func(ns *State, g *goroutine, f *frame, e env) string {
+				f.pc = in.Next
+				f.locals[in.Dst] = el
+				return fmt.Sprintf("key %v", el)
+			}))
+		}
+		return out
 	case OpChoose:
 		n := e0.eval(in.X).(int)
 		var out []succ
@@ -1020,7 +1088,13 @@ func (m *Machine) pendingAccess(s *State, g *goroutine) (a access, ok bool) {
 		return a, true
 	}
 	p := e.eval(loc.Ptr).(Ptr)
+	if p.ID == "" {
+		return a, false
+	}
 	a.root = "H" + p.ID
+	if loc.Map {
+		a.path = nil // a map is one piece of memory
+	}
 	a.path = append(append([]any(nil), p.Path...), a.path...)
 	return a, true
 }

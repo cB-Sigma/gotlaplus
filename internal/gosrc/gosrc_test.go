@@ -41,7 +41,7 @@ func TestPrograms(t *testing.T) {
 			first, _, _ := strings.Cut(string(src), "\n")
 			want := strings.TrimPrefix(first, "// want: ")
 			cfg := Config{Engine: engine(), OutDir: t.TempDir()}
-			if strings.HasPrefix(filepath.Base(file), "api_") {
+			if strings.Contains(string(src), "\n// callers: 2\n") {
 				cfg.Callers = 2
 			}
 			rep, err := Check([]string{file}, cfg)
@@ -90,7 +90,7 @@ func TestExamples(t *testing.T) {
 func TestUnsupportedGoIsRejectedWithItsPosition(t *testing.T) {
 	dir := t.TempDir()
 	cases := map[string]string{
-		"a map":      "package main\n\nfunc main() {\n\tm := map[string]int{}\n\tm[\"a\"] = 1\n}\n",
+		"a map":      "package main\n\ntype key struct{ a, b int }\n\nfunc main() {\n\tm := map[key]int{}\n\tm[key{1, 2}] = 1\n}\n",
 		"a func":     "package main\n\nfunc main() {\n\tf := func() {}\n\tf()\n}\n",
 		"a float":    "package main\n\nvar x float64\n\nfunc main() { x = 1 }\n",
 		"an import":  "package main\n\nimport \"os\"\n\nfunc main() { os.Exit(1) }\n",

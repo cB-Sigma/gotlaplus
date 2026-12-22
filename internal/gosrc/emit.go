@@ -38,7 +38,7 @@ var reserved = map[string]bool{"heap": true, "chans": true, "routines": true, "v
 	"NewId": true, "Call": true, "Spawn": true, "Panic": true, "Before": true, "Init": true, "Next": true, "Run": true, "Return": true,
 	"NewFrame": true, "Internal": true, "NoPanic": true, "Receives": true, "Sends": true, "Deliver": true, "GoDiv": true, "GoMod": true,
 	"Quiescent": true, "Access": true, "Races": true, "NoAccess": true, "IsPrefix": true, "NoDataRace": true, "f": true, "g": true, "h": true, "c": true, "cur": true, "Len": true, "Head": true, "Tail": true, "Append": true,
-	"SubSeq": true, "Seq": true, "q": true, "i": true, "d": true, "s": true, "v": true, "a": true, "b": true, "p": true, "x": true, "hp": true,
+	"SubSeq": true, "Seq": true, "EmptyMap": true, "MapHas": true, "MapGet": true, "MapLen": true, "MapKeys": true, "MapPut": true, "MapDel": true, "k": true, "j": true, "zero": true, "q": true, "i": true, "d": true, "s": true, "v": true, "a": true, "b": true, "p": true, "x": true, "hp": true,
 	"path": true, "fn": true, "args": true, "label": true, "callee": true, "c1": true, "c2": true, "c3": true, "c4": true, "c5": true, "c6": true,
 	"c7": true, "c8": true, "c9": true, "Spec": true, "Me": true, "Int": true, "Nat": true, "TRUE": true, "FALSE": true, "BOOLEAN": true, "STRING": true, "Cardinality": true}
 
@@ -142,6 +142,18 @@ func tlaValue(v Value) string {
 			}
 		}
 		return "[id |-> " + tlaID(v.ID) + ", path |-> <<" + strings.Join(path, ", ") + ">>]"
+	case MapVal:
+		parts := make([]string, 0, len(v.Keys)+1)
+		for i, k := range v.Keys {
+			parts = append(parts, "("+tlaValue(k)+" :> "+tlaValue(v.Vals[i])+")")
+		}
+		return strings.Join(append(parts, "EmptyMap"), " @@ ")
+	case SetVal:
+		parts := make([]string, len(v))
+		for i, e := range v {
+			parts[i] = tlaValue(e)
+		}
+		return "{" + strings.Join(parts, ", ") + "}"
 	case Chan:
 		return tlaID(v.ID)
 	case GID:
@@ -194,6 +206,16 @@ func (em *emitter) ptr(l *Loc, fr string) string {
 }
 
 func (em *emitter) read(l *Loc, fr string) string {
+	if l.Map {
+		p, first := em.x(l.Ptr, fr), l.Path[0]
+		switch {
+		case first.Pseudo == "len":
+			return "MapLen(" + p + ")"
+		case first.Pseudo == "keys":
+			return "MapKeys(" + p + ")"
+		}
+		return "MapGet(" + p + ", " + em.x(first.Key, fr) + ", " + tlaValue(first.Zero) + ")" + em.suffix(l.Path[1:], fr)
+	}
 	switch l.Kind {
 	case LGlobal:
 		return em.global(l.Name) + em.suffix(l.Path, fr)
@@ -279,6 +301,16 @@ func (em *emitter) x(e Expr, fr string) string {
 		return tlaString(e.Format)
 	case Read:
 		return em.read(e.Loc, fr)
+	case MkMap:
+		parts := make([]string, 0, len(e.Keys)+1)
+		for i := range e.Keys {
+			parts = append(parts, "("+em.x(e.Keys[i], fr)+" :> "+em.x(e.Vals[i], fr)+")")
+		}
+		return "(" + strings.Join(append(parts, "EmptyMap"), " @@ ") + ")"
+	case SetEmpty:
+		return "(" + em.x(e.X, fr) + " = {})"
+	case SetWithout:
+		return "(" + em.x(e.X, fr) + " \\ {" + em.x(e.E, fr) + "})"
 	}
 	panic(fmt.Sprintf("gosrc: no TLA+ form for %T", e))
 }
@@ -347,6 +379,12 @@ func (em *emitter) args(xs []Expr) []string {
 // write renders an assignment to a location: either a change to the frame
 // (upd) or a conjunct on a shared variable (set), which names what changed.
 func (em *emitter) write(l *Loc, val string) (upd, set, changed string) {
+	if l.Map {
+		if len(l.Path) != 1 {
+			panic(emitError("internal: assignment inside a map entry"))
+		}
+		return "", "heap' = MapPut(heap, " + em.x(l.Ptr, "f") + ", " + em.x(l.Path[0].Key, "f") + ", " + val + ")", "heap"
+	}
 	switch l.Kind {
 	case LLocal:
 		return "!." + l.Name + em.suffix(l.Path, "f") + " = " + val, "", ""
@@ -381,7 +419,19 @@ func (em *emitter) instr(f *Func, in *Instr) string {
 	case OpAssign:
 		body = em.step(next, nil, "", "!."+in.Dst+" = "+em.x(in.X, "f"))
 	case OpLoad:
-		body = em.step(next, nil, "", "!."+in.Dst+" = "+em.read(in.Loc, "f"))
+		var upd []string
+		if in.Dst != "" {
+			upd = append(upd, "!."+in.Dst+" = "+em.read(in.Loc, "f"))
+		}
+		if in.Ok != "" {
+			upd = append(upd, "!."+in.Ok+" = MapHas("+em.x(in.Loc.Ptr, "f")+", "+em.x(in.Loc.Path[0].Key, "f")+")")
+		}
+		body = em.step(next, nil, "", upd...)
+	case OpDelete:
+		body = conj("routines' = SetTop(g, "+frameWith(next)+")",
+			"heap' = MapDel(heap, "+em.x(in.Loc.Ptr, "f")+", "+em.x(in.Loc.Path[0].Key, "f")+")", em.unchanged("heap"))
+	case OpChooseFrom:
+		body = "\\E k \\in " + em.x(in.X, "f") + " :\n   " + indent(em.step(next, nil, "", "!."+in.Dst+" = k"), 3)
 	case OpStore:
 		body = em.step(next, in.Loc, em.x(in.X, "f"))
 	case OpIf:
@@ -631,7 +681,7 @@ func (em *emitter) accessTable() string {
 			} else {
 				p := em.x(loc.Ptr, fr)
 				path := p + ".path"
-				if len(loc.Path) > 0 {
+				if len(loc.Path) > 0 && !loc.Map {
 					path += " \\o " + em.pathSeq(loc.Path, fr)
 				}
 				where = "glob |-> \"\", id |-> " + p + ".id, path |-> " + path
@@ -683,6 +733,17 @@ Put(v, path, x) == IF path = <<>> THEN x ELSE [v EXCEPT ![Head(path)] = Put(v[He
 PtrAt(p, path) == [id |-> p.id, path |-> p.path \o path]
 Deref(p) == Get(heap[p.id], p.path)
 Store(hp, p, x) == [hp EXCEPT ![p.id] = Put(hp[p.id], p.path, x)]
+
+\* A Go map is a heap object holding a function from keys to values. A nil
+\* map reads as empty.
+EmptyMap == [k \in {} |-> 0]
+MapHas(p, k) == p # Nil /\ k \in DOMAIN heap[p.id]
+MapGet(p, k, zero) == IF MapHas(p, k) THEN heap[p.id][k] ELSE zero
+MapLen(p) == IF p = Nil THEN 0 ELSE Cardinality(DOMAIN heap[p.id])
+MapKeys(p) == IF p = Nil THEN {} ELSE DOMAIN heap[p.id]
+MapPut(hp, p, k, x) == [hp EXCEPT ![p.id] = (k :> x) @@ hp[p.id]]
+MapDel(hp, p, k) ==
+    IF p = Nil THEN hp ELSE [hp EXCEPT ![p.id] = [j \in DOMAIN hp[p.id] \ {k} |-> hp[p.id][j]]]
 
 \* Each goroutine has a call stack; the last frame is the running one.
 Stack(g) == routines[g].stack
