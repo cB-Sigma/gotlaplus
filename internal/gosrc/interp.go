@@ -242,6 +242,28 @@ func (e env) eval(x Expr) Value {
 			return e.eval(x.X).(string) + e.eval(x.Y).(string)
 		}
 		a, b := e.eval(x.X), e.eval(x.Y)
+		if strings.HasPrefix(x.Op, "f") {
+			p, q := a.(Rec), b.(Rec)
+			pn, pd, qn, qd := p.Vals[0].(int), p.Vals[1].(int), q.Vals[0].(int), q.Vals[1].(int)
+			switch x.Op {
+			case "f+":
+				return ratValue(pn*qd+qn*pd, pd*qd)
+			case "f-":
+				return ratValue(pn*qd-qn*pd, pd*qd)
+			case "f*":
+				return ratValue(pn*qn, pd*qd)
+			case "f/":
+				return ratValue(pn*qd, pd*qn)
+			case "f<":
+				return pn*qd < qn*pd
+			case "f<=":
+				return pn*qd <= qn*pd
+			case "f>":
+				return pn*qd > qn*pd
+			case "f>=":
+				return pn*qd >= qn*pd
+			}
+		}
 		if as, ok := a.(string); ok {
 			bs := b.(string)
 			switch x.Op {

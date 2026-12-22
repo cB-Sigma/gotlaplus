@@ -660,3 +660,32 @@ func substLocal(x Expr, name string, with Expr) Expr {
 	}
 	return x
 }
+
+// A float is modelled as an exact fraction n/d in lowest terms with d > 0.
+var ratKeys = []string{"n", "d"}
+
+func gcd(a, b int) int {
+	if a < 0 {
+		a = -a
+	}
+	if b < 0 {
+		b = -b
+	}
+	for b != 0 {
+		a, b = b, a%b
+	}
+	return a
+}
+
+func ratValue(n, d int) Rec {
+	if d < 0 {
+		n, d = -n, -d
+	}
+	if k := gcd(n, d); k > 1 {
+		n, d = n/k, d/k
+	}
+	if n > 1<<31-1 || n < -(1<<31) || d > 1<<31-1 {
+		panic(runtimeError("a floating-point value outgrew the exact fractions gotlaplus uses"))
+	}
+	return Rec{Keys: ratKeys, Vals: []Value{n, d}}
+}

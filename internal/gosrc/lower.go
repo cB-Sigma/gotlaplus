@@ -559,6 +559,8 @@ func (l *lowerer) zero(at ast.Node, t types.Type) Value {
 			return false
 		case u.Info()&types.IsString != 0:
 			return ""
+		case u.Info()&types.IsFloat != 0:
+			return ratValue(0, 1)
 		}
 	case *types.Struct:
 		r := Rec{}
@@ -1112,6 +1114,16 @@ func (b *fb) constValue(e ast.Expr) (Value, bool) {
 	if tv.Value == nil {
 		return nil, false
 	}
+	if basic, ok := tv.Type.Underlying().(*types.Basic); ok && basic.Info()&types.IsFloat != 0 {
+		// A float is an exact fraction.
+		f := constant.ToFloat(b.exactConst(e))
+		n, ok1 := constant.Int64Val(constant.Num(f))
+		d, ok2 := constant.Int64Val(constant.Denom(f))
+		if f.Kind() != constant.Float && f.Kind() != constant.Int || !ok1 || !ok2 || n > 1<<30 || n < -(1<<30) || d > 1<<30 {
+			b.l.fail(e, "this floating-point constant (it does not fit a small exact fraction)")
+		}
+		return ratValue(int(n), int(d)), true
+	}
 	switch tv.Value.Kind() {
 	case constant.Bool:
 		return constant.BoolVal(tv.Value), true
@@ -1126,6 +1138,38 @@ func (b *fb) constValue(e ast.Expr) (Value, bool) {
 	}
 	b.l.fail(e, "a %s constant", tv.Type)
 	return nil, false
+}
+
+// exactConst is the value of a constant expression before it is rounded to
+// a float64: 0.1 is one tenth, not the nearest binary fraction.
+func (b *fb) exactConst(e ast.Expr) constant.Value {
+	rounded := b.l.info.Types[e].Value
+	switch e := e.(type) {
+	case *ast.ParenExpr:
+		return b.exactConst(e.X)
+	case *ast.BasicLit:
+		if e.Kind == token.FLOAT || e.Kind == token.INT {
+			return constant.MakeFromLiteral(e.Value, e.Kind, 0)
+		}
+	case *ast.UnaryExpr:
+		if e.Op == token.SUB || e.Op == token.ADD {
+			return constant.UnaryOp(e.Op, b.exactConst(e.X), 0)
+		}
+	case *ast.BinaryExpr:
+		switch e.Op {
+		case token.ADD, token.SUB, token.MUL, token.QUO:
+			x, y := constant.ToFloat(b.exactConst(e.X)), constant.ToFloat(b.exactConst(e.Y))
+			if x.Kind() == constant.Unknown || y.Kind() == constant.Unknown || (e.Op == token.QUO && constant.Sign(y) == 0) {
+				return rounded
+			}
+			return constant.BinaryOp(x, e.Op, y)
+		}
+	case *ast.CallExpr:
+		if b.l.info.Types[e.Fun].IsType() && len(e.Args) == 1 && b.l.info.Types[e.Args[0]].Value != nil {
+			return b.exactConst(e.Args[0])
+		}
+	}
+	return rounded
 }
 
 func (b *fb) zeroOf(e ast.Expr) Value { return b.zero(e, b.typeOf(e)) }
@@ -1193,6 +1237,9 @@ func (b *fb) expr(e ast.Expr) Expr {
 		case token.NOT:
 			return Un{"!", b.expr(e.X)}
 		case token.SUB:
+			if isFloat(b.typeOf(e.X)) {
+				return Bin{"f-", Const{ratValue(0, 1)}, b.expr(e.X)}
+			}
 			return Un{"-", b.expr(e.X)}
 		case token.ADD:
 			return b.expr(e.X)
@@ -1308,28 +1355,50 @@ func (b *fb) binary(e *ast.BinaryExpr) Expr {
 			x, y = b.conv(x, tx, ty), b.conv(y, ty, tx)
 		}
 	}
-	op := e.Op.String()
-	t := b.typeOf(e.X)
-	if basic, ok := t.Underlying().(*types.Basic); ok {
-		if basic.Info()&types.IsString != 0 && op == "+" {
-			op = "++"
-		}
-		if basic.Info()&types.IsFloat != 0 {
-			b.l.fail(e, "floating-point arithmetic")
-		}
+	if out := b.arith(e.Op.String(), x, y, b.typeOf(e.X), e); out != nil {
+		return out
 	}
-	if basic, ok := t.Underlying().(*types.Basic); ok && basic.Info()&types.IsString != 0 && (op == "<" || op == "<=" || op == ">" || op == ">=") {
-		b.l.fail(e, "ordering strings with %s (TLC cannot compare strings)", op)
+	b.l.fail(e, "the operator %s", e.Op)
+	return nil
+}
+
+// arith builds x op y for operands of type t, or returns nil for an
+// operator it does not know.
+func (b *fb) arith(op string, x, y Expr, t types.Type, at ast.Node) Expr {
+	basic, _ := t.Underlying().(*types.Basic)
+	switch {
+	case basic != nil && basic.Info()&types.IsFloat != 0:
+		switch op {
+		case "==", "!=":
+			return Bin{op, x, y} // fractions are kept in lowest terms
+		case "+", "-", "*", "<", "<=", ">", ">=":
+			return Bin{"f" + op, x, y}
+		case "/":
+			b.checks = append(b.checks, Guard{Cond: Bin{"!=", Field{y, "n"}, Const{0}}, Msg: "floating-point division by zero (gotlaplus has no infinity)"})
+			return Bin{"f/", x, y}
+		}
+		return nil
+	case basic != nil && basic.Info()&types.IsString != 0:
+		switch op {
+		case "+":
+			return Bin{"++", x, y}
+		case "<", "<=", ">", ">=":
+			b.l.fail(at, "ordering strings with %s (TLC cannot compare strings)", op)
+		}
 	}
 	switch op {
-	case "+", "-", "*", "==", "!=", "<", "<=", ">", ">=", "++":
+	case "+", "-", "*", "==", "!=", "<", "<=", ">", ">=":
 		return Bin{op, x, y}
 	case "/", "%":
 		b.checks = append(b.checks, Guard{Cond: Bin{"!=", y, Const{0}}, Msg: "integer divide by zero"})
 		return Bin{op, x, y}
 	}
-	b.l.fail(e, "the operator %s", e.Op)
 	return nil
+}
+
+func isFloat(t types.Type) bool {
+	basic, ok := t.Underlying().(*types.Basic)
+	return ok && basic.Info()&types.IsFloat != 0
 }
 
 func (b *fb) composite(e *ast.CompositeLit) Expr {
@@ -1415,6 +1484,16 @@ func (b *fb) call(e *ast.CallExpr, want int) []Expr {
 		tb, ok2 := to.(*types.Basic)
 		if ok1 && ok2 && fb.Info()&types.IsInteger != 0 && tb.Info()&types.IsInteger != 0 {
 			return []Expr{b.expr(e.Args[0])}
+		}
+		if ok1 && ok2 && fb.Info()&types.IsFloat != 0 && tb.Info()&types.IsFloat != 0 {
+			return []Expr{b.expr(e.Args[0])}
+		}
+		if ok1 && ok2 && fb.Info()&types.IsInteger != 0 && tb.Info()&types.IsFloat != 0 {
+			return []Expr{MkRec{Keys: ratKeys, Vals: []Expr{b.expr(e.Args[0]), Const{1}}}}
+		}
+		if ok1 && ok2 && fb.Info()&types.IsFloat != 0 && tb.Info()&types.IsInteger != 0 {
+			x := b.expr(e.Args[0])
+			return []Expr{Bin{"/", Field{x, "n"}, Field{x, "d"}}} // truncates towards zero, as Go does
 		}
 		if types.IsInterface(target) {
 			return []Expr{b.exprTo(e.Args[0], target)}
@@ -1985,7 +2064,11 @@ func (b *fb) stmt(s ast.Stmt) {
 		if s.Tok == token.DEC {
 			op = "-"
 		}
-		b.store(l, Bin{op, b.load(l, 0), Const{1}})
+		var one Expr = Const{1}
+		if isFloat(b.typeOf(s.X)) {
+			one = Const{ratValue(1, 1)}
+		}
+		b.store(l, b.arith(op, b.load(l, 0), one, b.typeOf(s.X), s))
 	case *ast.SendStmt:
 		ch, v := b.expr(s.Chan), b.exprTo(s.Value, b.typeOf(s.Chan).Underlying().(*types.Chan).Elem())
 		i := b.emit(&Instr{Op: OpSelect, Else: -1})
@@ -2118,13 +2201,11 @@ func (b *fb) assign(s *ast.AssignStmt) {
 		l := b.loc(s.Lhs[0])
 		cur := b.load(l, 0)
 		y := b.expr(s.Rhs[0])
-		if basic, isBasic := b.typeOf(s.Lhs[0]).Underlying().(*types.Basic); isBasic && basic.Info()&types.IsString != 0 {
-			op = "++"
+		out := b.arith(op, cur, y, b.typeOf(s.Lhs[0]), s)
+		if out == nil {
+			b.l.fail(s, "the operator %s", s.Tok)
 		}
-		if op == "/" || op == "%" {
-			b.checks = append(b.checks, Guard{Cond: Bin{"!=", y, Const{0}}, Msg: "integer divide by zero"})
-		}
-		b.store(l, Bin{op, cur, y})
+		b.store(l, out)
 		return
 	}
 	if len(s.Lhs) == 2 && len(s.Rhs) == 1 {

@@ -38,7 +38,7 @@ var reserved = map[string]bool{"heap": true, "chans": true, "routines": true, "v
 	"NewId": true, "Call": true, "Spawn": true, "Panic": true, "Before": true, "Init": true, "Next": true, "Run": true, "Return": true,
 	"NewFrame": true, "Internal": true, "NoPanic": true, "Receives": true, "Sends": true, "Deliver": true, "GoDiv": true, "GoMod": true,
 	"Quiescent": true, "Access": true, "Races": true, "NoAccess": true, "IsPrefix": true, "NoDataRace": true, "f": true, "g": true, "h": true, "c": true, "cur": true, "Len": true, "Head": true, "Tail": true, "Append": true,
-	"SubSeq": true, "Seq": true, "NoValue": true, "Recoverers": true, "CanRecover": true, "EmptyMap": true, "MapHas": true, "MapGet": true, "MapLen": true, "MapKeys": true, "MapPut": true, "MapDel": true, "k": true, "j": true, "zero": true, "q": true, "i": true, "d": true, "s": true, "v": true, "a": true, "b": true, "p": true, "x": true, "hp": true,
+	"SubSeq": true, "Seq": true, "Gcd": true, "Rat": true, "RatAdd": true, "RatSub": true, "RatMul": true, "RatDiv": true, "RatLess": true, "sign": true, "div": true, "n": true, "NoValue": true, "Recoverers": true, "CanRecover": true, "EmptyMap": true, "MapHas": true, "MapGet": true, "MapLen": true, "MapKeys": true, "MapPut": true, "MapDel": true, "k": true, "j": true, "zero": true, "q": true, "i": true, "d": true, "s": true, "v": true, "a": true, "b": true, "p": true, "x": true, "hp": true,
 	"path": true, "fn": true, "args": true, "label": true, "callee": true, "c1": true, "c2": true, "c3": true, "c4": true, "c5": true, "c6": true,
 	"c7": true, "c8": true, "c9": true, "Spec": true, "Me": true, "Int": true, "Nat": true, "TRUE": true, "FALSE": true, "BOOLEAN": true, "STRING": true, "Cardinality": true}
 
@@ -236,6 +236,22 @@ func (em *emitter) x(e Expr, fr string) string {
 	case Bin:
 		a, b := em.x(e.X, fr), em.x(e.Y, fr)
 		switch e.Op {
+		case "f+":
+			return "RatAdd(" + a + ", " + b + ")"
+		case "f-":
+			return "RatSub(" + a + ", " + b + ")"
+		case "f*":
+			return "RatMul(" + a + ", " + b + ")"
+		case "f/":
+			return "RatDiv(" + a + ", " + b + ")"
+		case "f<":
+			return "RatLess(" + a + ", " + b + ")"
+		case "f<=":
+			return "~RatLess(" + b + ", " + a + ")"
+		case "f>":
+			return "RatLess(" + b + ", " + a + ")"
+		case "f>=":
+			return "~RatLess(" + a + ", " + b + ")"
 		case "/":
 			return "GoDiv(" + a + ", " + b + ")"
 		case "%":
@@ -777,6 +793,20 @@ NoValue == [type |-> "", val |-> <<>>]
 GoDiv(a, b) == IF (a >= 0) = (b >= 0) THEN (IF a >= 0 THEN a ELSE 0 - a) \div (IF b >= 0 THEN b ELSE 0 - b)
                ELSE 0 - ((IF a >= 0 THEN a ELSE 0 - a) \div (IF b >= 0 THEN b ELSE 0 - b))
 GoMod(a, b) == a - b * GoDiv(a, b)
+
+\* A float is an exact fraction [n, d] in lowest terms with d > 0. There is
+\* no rounding, no infinity and no NaN.
+RECURSIVE Gcd(_, _)
+Gcd(a, b) == IF b = 0 THEN a ELSE Gcd(b, a % b)
+Rat(a, b) ==
+    LET sign == IF b < 0 THEN 0 - 1 ELSE 1
+        div == Gcd(IF a < 0 THEN 0 - a ELSE a, IF b < 0 THEN 0 - b ELSE b)
+    IN [n |-> (sign * a) \div (IF div = 0 THEN 1 ELSE div), d |-> (sign * b) \div (IF div = 0 THEN 1 ELSE div)]
+RatAdd(a, b) == Rat(a.n * b.d + b.n * a.d, a.d * b.d)
+RatSub(a, b) == Rat(a.n * b.d - b.n * a.d, a.d * b.d)
+RatMul(a, b) == Rat(a.n * b.n, a.d * b.d)
+RatDiv(a, b) == Rat(a.n * b.d, a.d * b.n)
+RatLess(a, b) == a.n * b.d < b.n * a.d
 
 \* A pointer is the id of a heap object plus the path to the pointee inside it.
 RECURSIVE Get(_, _), Put(_, _, _)
