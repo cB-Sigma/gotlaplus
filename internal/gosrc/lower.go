@@ -356,21 +356,26 @@ func (l *lowerer) lowerDecl(name string) {
 	b.finish(fd.Body)
 }
 
-// notSupported reports whether a stand-in function is only a placeholder.
-func notSupported(fd *ast.FuncDecl) bool {
-	if len(fd.Body.List) != 1 {
-		return false
+// marker is the note a stand-in function carries in place of a body:
+// "not supported", "intrinsic" (the translator has its own version) or
+// "in place" (the function rearranges its first argument).
+func marker(fd *ast.FuncDecl) string {
+	if fd.Body == nil || len(fd.Body.List) != 1 {
+		return ""
 	}
 	es, ok := fd.Body.List[0].(*ast.ExprStmt)
 	if !ok {
-		return false
+		return ""
 	}
 	call, ok := es.X.(*ast.CallExpr)
 	if !ok || len(call.Args) != 1 {
-		return false
+		return ""
 	}
 	lit, ok := call.Args[0].(*ast.BasicLit)
-	return ok && lit.Value == `"gotlaplus: not supported"`
+	if !ok || !strings.HasPrefix(lit.Value, `"gotlaplus: `) {
+		return ""
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(lit.Value, `"gotlaplus: `), `"`)
 }
 
 // ---- escape analysis ----
@@ -641,6 +646,9 @@ type fb struct {
 	sig     *types.Signature
 	wrapArg ast.Expr                        // the %w operand fmt.Errorf is formatting
 	env     map[*types.TypeParam]types.Type // type arguments of the generic copy being translated
+	// sliceParams are the parameters that are slices. Go shares a slice's
+	// elements with the caller; the model copies them.
+	sliceParams map[string]bool
 }
 
 func (l *lowerer) newFunc(name string, outer *fb) *fb {
@@ -727,6 +735,12 @@ func (b *fb) param(id *ast.Ident) {
 	if !b.l.escaped[obj] {
 		name, _ := b.local(id)
 		b.fn.Params = append(b.fn.Params, name)
+		if _, isSlice := substType(obj.Type(), b.env).Underlying().(*types.Slice); isSlice {
+			if b.sliceParams == nil {
+				b.sliceParams = map[string]bool{}
+			}
+			b.sliceParams[name] = true
+		}
 		return
 	}
 	// The argument arrives by value and moves to a heap cell at once.
@@ -1097,6 +1111,10 @@ func (b *fb) store(l *Loc, v Expr) {
 	if l.Kind == LLocal && len(l.Path) == 0 {
 		b.emit(&Instr{Op: OpAssign, Dst: l.Name, X: v})
 		return
+	}
+	if l.Kind == LLocal && b.sliceParams[l.Name] && l.Path[0].Index != nil && !strings.HasPrefix(b.cur.Filename, "gotlaplus/") {
+		panic(&Unsupported{Pos: b.cur, What: "writing to an element of the slice parameter " + l.Name +
+			": Go would change the caller's slice too, and gotlaplus copies slices. Return the slice and assign it in the caller"})
 	}
 	b.emit(&Instr{Op: OpStore, Loc: l, X: v})
 }
@@ -1675,8 +1693,13 @@ func (b *fb) userCall(e *ast.CallExpr, fn *types.Func, recv Expr, want int) []Ex
 	if !ok {
 		b.l.fail(e, "the call to %s: that package is not one gotlaplus translates", name)
 	}
-	if notSupported(fd) {
+	switch marker(fd) {
+	case "not supported":
 		b.l.fail(e, "the call to %s", name)
+	case "intrinsic":
+		return b.library(fn.Pkg().Path(), fn.Name(), e, want)
+	case "in place":
+		return b.inPlace(e, fn, want)
 	}
 	name = b.instantiate(fn, e)
 	b.l.need(name)
@@ -1691,6 +1714,31 @@ func (b *fb) userCall(e *ast.CallExpr, fn *types.Func, recv Expr, want int) []Ex
 	}
 	args = append(args, b.callArgs(e, sig)...)
 	return b.emitCall(name, args, want, e)
+}
+
+// inPlace lowers a call such as sort.Ints(x). A slice is a value here, so
+// the stand-in cannot change its argument; its inplaceX twin returns the
+// new slice and the call becomes x = inplaceX(x, ...).
+func (b *fb) inPlace(e *ast.CallExpr, fn *types.Func, want int) []Expr {
+	helper, ok := fn.Pkg().Scope().Lookup("inplace" + fn.Name()).(*types.Func)
+	if !ok {
+		b.l.fail(e, "the call to %s", b.l.funcName(fn))
+	}
+	if !b.addressable(e.Args[0]) {
+		b.l.fail(e.Args[0], "rearranging something that is not a variable with %s", b.l.funcName(fn))
+	}
+	target := b.loc(e.Args[0])
+	name := b.instantiate(helper, e)
+	b.l.need(name)
+	sig := helper.Type().(*types.Signature)
+	if inst := b.l.instances[name]; inst != nil {
+		sig = substType(helper.Type(), inst.env).(*types.Signature)
+	}
+	out := b.temp(Seq{})
+	b.emit(&Instr{Op: OpCall, Fn: name, Args: b.callArgs(e, sig)})
+	b.emit(&Instr{Op: OpResults, Rets: []string{out}})
+	b.store(target, Local{out})
+	return make([]Expr, want)
 }
 
 // pure copies an expression into a temporary when later instructions could

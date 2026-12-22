@@ -90,11 +90,12 @@ func TestExamples(t *testing.T) {
 func TestUnsupportedGoIsRejectedWithItsPosition(t *testing.T) {
 	dir := t.TempDir()
 	cases := map[string]string{
-		"a map":      "package main\n\nfunc main() {\n\tm := map[*int]int{}\n\tm[nil] = 1\n}\n",
-		"reflection": "package main\n\nimport \"reflect\"\n\nfunc main() { _ = reflect.TypeOf(1) }\n",
-		"math":       "package main\n\nimport \"math\"\n\nfunc main() { _ = math.Sqrt(2) }\n",
-		"an import":  "package main\n\nimport \"os\"\n\nfunc main() { os.Exit(1) }\n",
-		"a goto":     "package main\n\nfunc main() {\n\tgoto end\nend:\n}\n",
+		"a map":                        "package main\n\nfunc main() {\n\tm := map[*int]int{}\n\tm[nil] = 1\n}\n",
+		"reflection":                   "package main\n\nimport \"reflect\"\n\nfunc main() { _ = reflect.TypeOf(1) }\n",
+		"a slice parameter written to": "package main\n\nfunc fill(xs []int) { xs[0] = 1 }\n\nfunc main() {\n\txs := []int{0}\n\tfill(xs)\n}\n",
+		"math":                         "package main\n\nimport \"math\"\n\nfunc main() { _ = math.Sqrt(2) }\n",
+		"an import":                    "package main\n\nimport \"os\"\n\nfunc main() { os.Exit(1) }\n",
+		"a goto":                       "package main\n\nfunc main() {\n\tgoto end\nend:\n}\n",
 	}
 	for name, src := range cases {
 		file := filepath.Join(dir, "x.go")

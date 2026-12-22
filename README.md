@@ -135,14 +135,15 @@ Most of the language:
 - generic functions and types
 - `go`, channels, `select`, `close`, `range`
 - `sync.Mutex`, `RWMutex`, `WaitGroup`, `Once` and `Cond`, `sync/atomic`,
-  `context`, `errors`, `fmt.Sprintf` and `fmt.Errorf`
+  `context`, `errors`, `strings`, `strconv`, `sort`, `slices`, `fmt.Sprintf`
+  and `fmt.Errorf`
 - the other packages of your own module
 
 Anything it cannot translate is refused with the file and line, and nothing is
 checked. It never skips a construct silently:
 
 ```
-report.go:6:6: cannot translate the call to strings.Split
+report.go:6:9: cannot translate the call to os.ReadFile
 ```
 
 [The full list](https://cb-sigma.github.io/gotlaplus/go-subset/) says how each
@@ -168,9 +169,10 @@ them or need you to put a stand-in in their place:
   check one piece at a time.
 
 Not translated yet, though they could be: the rest of the standard library
-(`strings`, `sort`, `time` beyond timeouts, and so on), `goto`, labelled
-statements other than loops, map keys that hold pointers or interfaces, and a
-value of a generic type stored in an interface that has methods.
+(`bytes`, `time` beyond timeouts, `sort.Slice`, and so on), a function that
+writes into a slice it was passed, `goto`, map keys that hold pointers or
+interfaces, and a value of a generic type stored in an interface that has
+methods.
 
 ## Examples
 
@@ -212,7 +214,10 @@ arguments and the number of callers you gave, and none broke a rule. It is
 not a proof for other sizes, and it is about the program as gotlaplus models
 it:
 
-- Slices are values. Two slices never share a backing array.
+- Slices are values. Two slices never share a backing array, and a function
+  that writes into a slice parameter is refused for that reason.
+- Strings are bytes. That matches Go for ASCII text; `range` over a string
+  visits bytes, not runes.
 - `range` over a map tries every order of the keys that were present when the
   loop started.
 - `<-time.After(...)` in a `select`, and a `context` deadline, can fire at any
@@ -224,7 +229,7 @@ it:
 - It checks that nothing bad happens. It does not check that something good
   eventually does, apart from noticing a deadlock.
 
-The translator is new. What backs it: 60 Go programs that TLC and the built-in
+The translator is new. What backs it: 62 Go programs that TLC and the built-in
 search must agree on (verdict, shortest counterexample, state count), and a
 test that damages the generated TLA+ in six ways and requires each to be
 noticed. If it gives you a wrong answer, please open an issue with the file.

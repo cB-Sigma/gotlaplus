@@ -59,7 +59,7 @@
     <h1>What Go it understands</h1>
     <p class="lede">The Go that gotlaplus check translates, how each part is modelled, and what it refuses.</p>
     <p><code>gotlaplus check</code> translates most of the Go language. When it meets something it cannot translate it stops with the file and line and checks nothing:</p>
-<pre><code>report.go:6:6: cannot translate the call to strings.Split
+<pre><code>report.go:6:9: cannot translate the call to os.ReadFile
 </code></pre>
 <p>It never skips a construct silently.</p>
 <h2 id="understood">Understood</h2>
@@ -76,8 +76,12 @@
 <td>Mathematical integers. They do not overflow.</td>
 </tr>
 <tr>
-<td><code>bool</code>, <code>string</code></td>
-<td>As in Go. Strings can be compared for equality and concatenated, not indexed or ordered.</td>
+<td><code>bool</code></td>
+<td>As in Go.</td>
+</tr>
+<tr>
+<td><code>string</code></td>
+<td>The sequence of its bytes: indexing, slicing, <code>&lt;</code>, and conversion to and from <code>[]byte</code> work. <code>range</code> visits bytes, which matches Go for ASCII text.</td>
 </tr>
 <tr>
 <td><code>float32</code>, <code>float64</code></td>
@@ -89,7 +93,7 @@
 </tr>
 <tr>
 <td>Slices</td>
-<td>Values. <code>append</code>, <code>len</code>, indexing and <code>s[a:b]</code> work, but two slices never share a backing array.</td>
+<td>Values. <code>append</code>, <code>len</code>, indexing and <code>s[a:b]</code> work, but two slices never share a backing array. A function that writes into a slice parameter is refused, because the caller would not see the change.</td>
 </tr>
 <tr>
 <td>Maps</td>
@@ -160,8 +164,20 @@
 <td><code>New</code>, <code>Is</code>, <code>Unwrap</code>. Errors compare by identity, as in Go.</td>
 </tr>
 <tr>
-<td><code>fmt.Sprintf</code>, <code>fmt.Errorf</code>, <code>strconv.Itoa</code></td>
+<td><code>fmt.Sprintf</code>, <code>fmt.Errorf</code></td>
 <td>The verbs <code>%d %s %v %t %q %w</code> on integers, strings, booleans and errors.</td>
+</tr>
+<tr>
+<td><code>strings</code></td>
+<td><code>Contains</code>, <code>Index</code>, <code>HasPrefix</code>, <code>HasSuffix</code>, <code>Split</code>, <code>Join</code>, <code>Fields</code>, <code>Trim*</code>, <code>Replace</code>, <code>ToUpper</code>, <code>ToLower</code>, <code>Repeat</code>, <code>Count</code>, <code>Compare</code>, <code>EqualFold</code>, <code>Builder</code>.</td>
+</tr>
+<tr>
+<td><code>strconv</code></td>
+<td><code>Itoa</code>, <code>Atoi</code>, <code>FormatBool</code>, <code>ParseBool</code>, <code>Quote</code>. A parse error is <code>strconv.ErrSyntax</code>.</td>
+</tr>
+<tr>
+<td><code>sort</code>, <code>slices</code></td>
+<td><code>sort.Ints</code>, <code>sort.Strings</code>, <code>slices.Sort</code>, <code>SortFunc</code>, <code>Reverse</code>, <code>Contains</code>, <code>Index</code>, <code>Equal</code>, <code>Max</code>, <code>Min</code>, <code>IsSorted</code>.</td>
 </tr>
 <tr>
 <td><code>if</code>, <code>for</code>, <code>range</code>, <code>switch</code>, labelled <code>break</code> and <code>continue</code></td>
@@ -190,12 +206,12 @@
 </ul>
 <h2 id="not-translated-yet">Not translated yet</h2>
 <ul>
-<li>The rest of the standard library: <code>strings</code>, <code>sort</code>, <code>bytes</code>, <code>time</code> beyond timeouts, and so on.</li>
+<li>The rest of the standard library: <code>bytes</code>, <code>time</code> beyond timeouts, <code>sort.Slice</code> and <code>sort.Sort</code> (use <code>slices.SortFunc</code>), and so on.</li>
+<li>A function that writes into a slice it was passed. Return the slice and assign it in the caller.</li>
 <li><code>errors.As</code> and <code>errors.Join</code>.</li>
 <li><code>goto</code>, <code>fallthrough</code>, and labels on statements other than loops.</li>
 <li>Map keys that hold pointers or interfaces.</li>
 <li>A value of a generic type stored in an interface that has methods.</li>
-<li>Ordering strings with <code>&lt;</code>, and indexing a string.</li>
 </ul>
 <p>If your code uses one of these, keep the goroutines, locks and channels and replace the call with a few lines of your own, or write the model with the <a href="../getting-started/">Go library</a>, which runs real Go.</p>
 <h2 id="which-steps-can-interleave">Which steps can interleave</h2>

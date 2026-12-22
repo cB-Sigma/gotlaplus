@@ -149,6 +149,9 @@ func agree(native *Result, tlc *TLCResult) error {
 // Summary is the closing lines of the command's output.
 func (r *Report) Summary() string {
 	var b strings.Builder
+	for _, n := range r.Program.Notes {
+		fmt.Fprintf(&b, "Note: %s.\n", n)
+	}
 	fmt.Fprintf(&b, "Wrote %s and %s.\n", r.TLAPath, filepath.Base(r.CFGPath))
 	switch {
 	case r.TLC != nil && r.TLC.Verdict == "ok":
