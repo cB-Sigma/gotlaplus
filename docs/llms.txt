@@ -1261,6 +1261,22 @@ Every reachable state was visited; nothing was sampled. But the statement is abo
 - `sync/atomic` types (use `tla.Var`), `sync.Pool`, `sync.Map`.
 - Spurious wakeups from `Cond.Wait`. Go's `sync.Cond` doesn't have them either.
 
+## How this compares to Gobra
+
+[Gobra](https://github.com/viperproject/gobra) is a verifier for Go from ETH Zurich. It does a different and stronger job.
+
+| | Gobra | gotlaplus |
+| --- | --- | --- |
+| What it does | Proves properties with a solver | Tries every order of a small test |
+| What you write | Annotations on your real code: preconditions, postconditions, permissions | A separate small test, no annotations |
+| A pass covers | All inputs and all sizes | The test you wrote, at the size you wrote it |
+| A failure gives you | The annotation that could not be proved | The shortest sequence of steps that breaks it, which you can rerun |
+| Setup | Java, Z3 and its own build | `go get`, then `go test` |
+
+Gobra proves memory safety, crash safety, data-race freedom and your own specifications. gotlaplus proves nothing of that kind: it searches, and a pass means the search found nothing within its bounds.
+
+Pick Gobra when you need a guarantee about the real code for every input and can afford to annotate it. Pick gotlaplus when you want to find an ordering bug in a design quickly and see the steps.
+
 ## How much to trust the checker itself
 
 What backs it up:

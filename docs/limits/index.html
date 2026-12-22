@@ -81,6 +81,46 @@
 <li><code>sync/atomic</code> types (use <code>tla.Var</code>), <code>sync.Pool</code>, <code>sync.Map</code>.</li>
 <li>Spurious wakeups from <code>Cond.Wait</code>. Go's <code>sync.Cond</code> doesn't have them either.</li>
 </ul>
+<h2 id="how-this-compares-to-gobra">How this compares to Gobra</h2>
+<p><a href="https://github.com/viperproject/gobra">Gobra</a> is a verifier for Go from ETH Zurich. It does a different and stronger job.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>Gobra</th>
+<th>gotlaplus</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>What it does</td>
+<td>Proves properties with a solver</td>
+<td>Tries every order of a small test</td>
+</tr>
+<tr>
+<td>What you write</td>
+<td>Annotations on your real code: preconditions, postconditions, permissions</td>
+<td>A separate small test, no annotations</td>
+</tr>
+<tr>
+<td>A pass covers</td>
+<td>All inputs and all sizes</td>
+<td>The test you wrote, at the size you wrote it</td>
+</tr>
+<tr>
+<td>A failure gives you</td>
+<td>The annotation that could not be proved</td>
+<td>The shortest sequence of steps that breaks it, which you can rerun</td>
+</tr>
+<tr>
+<td>Setup</td>
+<td>Java, Z3 and its own build</td>
+<td><code>go get</code>, then <code>go test</code></td>
+</tr>
+</tbody>
+</table>
+<p>Gobra proves memory safety, crash safety, data-race freedom and your own specifications. gotlaplus proves nothing of that kind: it searches, and a pass means the search found nothing within its bounds.</p>
+<p>Pick Gobra when you need a guarantee about the real code for every input and can afford to annotate it. Pick gotlaplus when you want to find an ordering bug in a design quickly and see the steps.</p>
 <h2 id="how-much-to-trust-the-checker-itself">How much to trust the checker itself</h2>
 <p>What backs it up:</p>
 <ul>

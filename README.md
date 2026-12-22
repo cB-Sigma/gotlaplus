@@ -139,6 +139,19 @@ wrote it,* breaks a property. It says nothing about code the model leaves out.
 
 The docs have [the long version](https://cb-sigma.github.io/gotlaplus/limits/).
 
+## How this compares to Gobra
+
+[Gobra](https://github.com/viperproject/gobra) proves properties of annotated
+Go code with a solver: memory safety, crash safety, data-race freedom and your
+own specifications, for all inputs. gotlaplus proves nothing of that kind. It
+tries every order of a small test you write and shows the shortest failure,
+with no annotations and nothing to install beyond `go get`. A pass covers that
+test at that size and no more.
+
+Pick Gobra when you need a guarantee about the real code. Pick gotlaplus when
+you want to find an ordering bug in a design quickly and see the steps.
+[More](https://cb-sigma.github.io/gotlaplus/limits/#how-this-compares-to-gobra).
+
 ## About
 
 gotlaplus is a project by Abhinav Gautam.
