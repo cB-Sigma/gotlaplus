@@ -283,7 +283,7 @@ func (l *lowerer) invariant(fd *ast.FuncDecl) {
 	cond := b.expr(ret.Results[0])
 	b.checks = nil
 	if len(b.fn.Instrs) > 0 {
-		l.fail(ret, "the invariant %s: it must only read package-level variables", fd.Name.Name)
+		l.fail(ret, "the rule %s: it must be one expression that only reads package-level variables, with no function calls", fd.Name.Name)
 	}
 	l.prog.Invariants = append(l.prog.Invariants, &Invariant{Name: fd.Name.Name, Cond: cond, Pos: l.fset.Position(fd.Pos())})
 }
@@ -1402,7 +1402,18 @@ func isFloat(t types.Type) bool {
 }
 
 func (b *fb) composite(e *ast.CompositeLit) Expr {
-	t := b.typeOf(e)
+	return b.compositeOf(e, b.typeOf(e))
+}
+
+// compositeOf builds a literal of type t. In a slice, array or map of
+// pointers the element type may be left out ({X: 1} for &T{X: 1}); such an
+// element arrives here with a pointer type and is allocated.
+func (b *fb) compositeOf(e *ast.CompositeLit, t types.Type) Expr {
+	if p, ok := t.Underlying().(*types.Pointer); ok && e.Type == nil {
+		dst := b.temp(Ptr{})
+		b.emit(&Instr{Op: OpNew, Dst: dst, X: b.compositeOf(e, p.Elem())})
+		return Local{dst}
+	}
 	switch u := t.Underlying().(type) {
 	case *types.Struct:
 		zero := b.zero(e, t).(Rec)

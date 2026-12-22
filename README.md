@@ -224,7 +224,7 @@ it:
 - It checks that nothing bad happens. It does not check that something good
   eventually does, apart from noticing a deadlock.
 
-The translator is new. What backs it: 59 Go programs that TLC and the built-in
+The translator is new. What backs it: 60 Go programs that TLC and the built-in
 search must agree on (verdict, shortest counterexample, state count), and a
 test that damages the generated TLA+ in six ways and requires each to be
 noticed. If it gives you a wrong answer, please open an issue with the file.

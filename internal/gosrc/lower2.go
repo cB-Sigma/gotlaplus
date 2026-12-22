@@ -550,6 +550,10 @@ func (b *fb) dynCall(e *ast.CallExpr, want int) []Expr {
 // not hold a T.
 func (b *fb) assertExpr(e *ast.TypeAssertExpr) Expr {
 	t := b.typeOf(e.Type)
+	if b.inv {
+		// A rule is one expression; it takes the assertion on trust.
+		return b.asserted(b.expr(e.X), t)
+	}
 	x := b.temp(nilIface())
 	b.emit(&Instr{Op: OpAssign, Dst: x, X: b.expr(e.X)})
 	out := b.temp(b.zero(e, t))
