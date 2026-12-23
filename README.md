@@ -191,6 +191,24 @@ or package, in a broken and a fixed version.
 Every `-fixed` version passes. TLC and the built-in search agree on all ten,
 down to the number of states.
 
+## Real bugs
+
+[`examples/check/realbugs`](examples/check/realbugs) has 176 concurrency bugs
+that Kubernetes, Docker, etcd, CockroachDB, gRPC and others found and fixed.
+Each is two plain Go programs: the code as it was, which `gotlaplus check`
+reports, and the code with the upstream fix, which it passes.
+
+```sh
+gotlaplus check examples/check/realbugs/kubernetes5316/bug
+gotlaplus check examples/check/realbugs/kubernetes5316/fixed
+```
+
+69 are reported as a deadlock, 69 as a data race, 22 as a goroutine leak, 15
+as a panic and 1 as a rule that is false.
+
+These are known bugs: gotlaplus did not discover any of them. The programs are
+small rewrites of the code around each bug, not the projects' own files.
+
 ## The Go library
 
 gotlaplus started as a Go library, and it is still here. You write the model
@@ -203,10 +221,8 @@ go get github.com/cB-Sigma/gotlaplus
 ```
 
 [Library docs](https://cb-sigma.github.io/gotlaplus/getting-started/).
-[`examples/realbugs`](examples/realbugs) has 176 concurrency bugs that
-Kubernetes, Docker, etcd, CockroachDB, gRPC and others had already found and
-fixed, each rewritten with the library as a model that fails before the fix
-and passes after. They are not yet plain Go files for `gotlaplus check`.
+[`examples/realbugs`](examples/realbugs) has the same 176 bugs written as
+models with the library.
 
 ## Limits
 
@@ -223,6 +239,9 @@ it:
   loop started.
 - There is no clock. A timeout, a timer, a ticker or a `context` deadline can
   fire at any moment, `time.Sleep` does nothing, and `time.Now` is refused.
+  Durations keep their order but not their size: `time.Second` is 10
+  milliseconds here, because TLC's integers are 32 bits wide.
+- An unsigned integer does not wrap around.
 - `recover` stops a panic from any function a deferred call runs, not only
   from the deferred function itself.
 - Goroutines keep running after `main` returns, so that one stuck for ever is
@@ -230,8 +249,9 @@ it:
 - It checks that nothing bad happens. It does not check that something good
   eventually does, apart from noticing a deadlock.
 
-The translator is new. What backs it: 68 Go programs that TLC and the built-in
-search must agree on (verdict, shortest counterexample, state count), and a
+The translator is new. What backs it: 425 Go programs (the 176 bugs above, each
+before and after its fix, and 73 others) that TLC and the built-in search
+must agree on (verdict, shortest counterexample, state count), and a
 test that damages the generated TLA+ in six ways and requires each to be
 noticed. If it gives you a wrong answer, please open an issue with the file.
 

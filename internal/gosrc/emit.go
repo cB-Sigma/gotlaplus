@@ -38,7 +38,7 @@ var reserved = map[string]bool{"heap": true, "chans": true, "routines": true, "v
 	"NewId": true, "Call": true, "Spawn": true, "Panic": true, "Before": true, "Init": true, "Next": true, "Run": true, "Return": true,
 	"NewFrame": true, "Internal": true, "NoPanic": true, "Receives": true, "Sends": true, "Deliver": true, "GoDiv": true, "GoMod": true,
 	"Quiescent": true, "Access": true, "Races": true, "NoAccess": true, "IsPrefix": true, "NoDataRace": true, "f": true, "g": true, "h": true, "c": true, "cur": true, "Len": true, "Head": true, "Tail": true, "Append": true,
-	"SubSeq": true, "Seq": true, "Zeros": true, "Seg": true, "Overwrite": true, "vals": true, "src": true, "at": true, "z": true, "Digits": true, "SeqLess": true, "Gcd": true, "Rat": true, "RatAdd": true, "RatSub": true, "RatMul": true, "RatDiv": true, "RatLess": true, "sign": true, "div": true, "n": true, "NoValue": true, "Recoverers": true, "CanRecover": true, "EmptyMap": true, "MapHas": true, "MapGet": true, "MapLen": true, "MapKeys": true, "MapPut": true, "MapDel": true, "k": true, "j": true, "zero": true, "q": true, "i": true, "d": true, "s": true, "v": true, "a": true, "b": true, "p": true, "x": true, "hp": true,
+	"SubSeq": true, "Seq": true, "LockerHeld": true, "LockerFree": true, "LockerSet": true, "l": true, "on": true, "Zeros": true, "Seg": true, "Overwrite": true, "vals": true, "src": true, "at": true, "z": true, "Digits": true, "SeqLess": true, "Gcd": true, "Rat": true, "RatAdd": true, "RatSub": true, "RatMul": true, "RatDiv": true, "RatLess": true, "sign": true, "div": true, "n": true, "NoValue": true, "Recoverers": true, "CanRecover": true, "EmptyMap": true, "MapHas": true, "MapGet": true, "MapLen": true, "MapKeys": true, "MapPut": true, "MapDel": true, "k": true, "j": true, "zero": true, "q": true, "i": true, "d": true, "s": true, "v": true, "a": true, "b": true, "p": true, "x": true, "hp": true,
 	"path": true, "fn": true, "args": true, "label": true, "callee": true, "c1": true, "c2": true, "c3": true, "c4": true, "c5": true, "c6": true,
 	"c7": true, "c8": true, "c9": true, "Spec": true, "Me": true, "Int": true, "Nat": true, "TRUE": true, "FALSE": true, "BOOLEAN": true, "STRING": true, "Cardinality": true}
 
@@ -525,6 +525,17 @@ func (em *emitter) instr(f *Func, in *Instr) string {
 			upd = append(upd, "!."+in.Ok+" = MapHas("+em.x(in.Loc.Ptr, "f")+", "+em.x(in.Loc.Path[0].Key, "f")+")")
 		}
 		body = em.step(next, nil, "", upd...)
+	case OpArm:
+		c := em.x(in.X, "f")
+		body = conj("routines' = SetTop(g, "+frameWith(next, "!."+in.Dst+" = (chans["+c+"].mode > 0)")+")",
+			"chans' = [chans EXCEPT !["+c+"].mode = "+fmt.Sprint(map[string]int{"timer": 1}[in.Fn])+"]", em.unchanged("chans"))
+	case OpChanLen:
+		c := em.x(in.X, "f")
+		val := "Len(chans[" + c + "].buf)"
+		if in.Fn == "cap" {
+			val = "chans[" + c + "].cap"
+		}
+		body = em.step(next, nil, "", "!."+in.Dst+" = IF "+c+" = <<>> THEN 0 ELSE "+val)
 	case OpSeg:
 		body = em.step(next, nil, "", "!."+in.Dst+" = Seg("+em.x(in.X, "f")+")")
 	case OpAppend:
@@ -574,7 +585,7 @@ func (em *emitter) instr(f *Func, in *Instr) string {
 			"heap' = (NewId(g) :> "+em.x(in.X, "f")+") @@ heap", em.unchanged("heap"))
 	case OpMakeChan:
 		body = conj("routines' = Bump(g, "+frameWith(next, "!."+in.Dst+" = NewId(g)")+")",
-			"chans' = (NewId(g) :> [cap |-> "+em.x(in.X, "f")+", buf |-> <<>>, closed |-> FALSE]) @@ chans", em.unchanged("chans"))
+			"chans' = (NewId(g) :> [cap |-> "+em.x(in.X, "f")+", buf |-> <<>>, closed |-> FALSE, mode |-> "+fmt.Sprint(map[string]int{"timer": 1, "ticker": 2}[in.Fn])+"]) @@ chans", em.unchanged("chans"))
 	case OpPanic:
 		body = "Panic(g, " + em.x(in.X, "f") + ")"
 	case OpRecover:
@@ -660,11 +671,11 @@ func (em *emitter) syncBody(f *Func, in *Instr, next string) string {
 	move := "routines' = SetTop(g, " + frameWith(next) + ")"
 	switch in.Op {
 	case OpCondWait1:
-		return ite("Deref(cur.L)", conj(move,
-			"heap' = Store(Store(heap, cur.L, FALSE), "+cp+", [cur EXCEPT !.waiters = Append(@, g)])", em.unchanged("heap")), "unlock of unlocked mutex")
+		return ite("LockerHeld(cur.L)", conj(move,
+			"heap' = Store(LockerSet(heap, cur.L, FALSE), "+cp+", [cur EXCEPT !.waiters = Append(@, g)])", em.unchanged("heap")), "unlock of unlocked mutex")
 	case OpCondWait2:
-		return let + conj("\\A i \\in 1..Len(cur.waiters) : cur.waiters[i] # g", "~Deref(cur.L)", move,
-			"heap' = Store(heap, cur.L, TRUE)", em.unchanged("heap"))
+		return let + conj("\\A i \\in 1..Len(cur.waiters) : cur.waiters[i] # g", "LockerFree(cur.L)", move,
+			"heap' = LockerSet(heap, cur.L, TRUE)", em.unchanged("heap"))
 	case OpSignal:
 		return let + "IF cur.waiters = <<>>\nTHEN " + indent(stay, 5) + "\nELSE " + indent("\\E i \\in 1..Len(cur.waiters) :\n   "+indent(conj(move,
 			"heap' = Store(heap, "+cp+", [cur EXCEPT !.waiters = SubSeq(@, 1, i - 1) \\o SubSeq(@, i + 1, Len(@))])", em.unchanged("heap")), 3), 5)
@@ -709,11 +720,13 @@ func (em *emitter) selectBody(f *Func, in *Instr) string {
 			return "routines' = SetTop(g, " + frameWith(next, upd...) + ")"
 		}
 		body := conj(name+" # <<>>", disj(
+			"\\* a timer or a ticker can fire at any moment\n"+conj("chans["+name+"].mode > 0 /\\ Len(chans["+name+"].buf) = 0", got(tlaValue(c.Zero), "TRUE"),
+				"chans' = IF chans["+name+"].mode = 1 THEN [chans EXCEPT !["+name+"].mode = 0] ELSE chans", em.unchanged("chans")),
 			conj("Len(chans["+name+"].buf) > 0", got("Head(chans["+name+"].buf)", "TRUE"), "chans' = [chans EXCEPT !["+name+"].buf = Tail(@)]", em.unchanged("chans")),
 			conj("Len(chans["+name+"].buf) = 0 /\\ chans["+name+"].closed", got(tlaValue(c.Zero), "FALSE"), em.unchanged()),
 		))
 		cases = append(cases, "\\* receive\n"+let+body)
-		ready = append(ready, "("+ch+" # <<>> /\\ (Len(chans["+ch+"].buf) > 0 \\/ chans["+ch+"].closed \\/ (chans["+ch+"].cap = 0 /\\ \\E h \\in DOMAIN routines \\ {g} : Sends(h, "+ch+"))))")
+		ready = append(ready, "("+ch+" # <<>> /\\ (chans["+ch+"].mode > 0 \\/ Len(chans["+ch+"].buf) > 0 \\/ chans["+ch+"].closed \\/ (chans["+ch+"].cap = 0 /\\ \\E h \\in DOMAIN routines \\ {g} : Sends(h, "+ch+"))))")
 	}
 	if in.Else >= 0 {
 		var none []string
@@ -791,7 +804,7 @@ func (em *emitter) accessTable() string {
 				sl := em.x(in.X, "Top(g)")
 				at := "At(g, \"" + in.Label + "\")"
 				whole := func(write string) string {
-					return "[w |-> " + write + ", hdr |-> FALSE, glob |-> \"\", id |-> " + sl + ".arr.id, path |-> " + sl + ".arr.path]"
+					return "[w |-> " + write + ", hdr |-> FALSE, atom |-> FALSE, wg |-> \"\", glob |-> \"\", id |-> " + sl + ".arr.id, path |-> " + sl + ".arr.path]"
 				}
 				switch in.Op {
 				case OpSeg:
@@ -800,9 +813,31 @@ func (em *emitter) accessTable() string {
 					rows = append(rows, at+" /\\ "+sl+".len > 0 /\\ Len("+em.sourceIn(in, "Top(g)")+") > 0 ->\n           "+whole("TRUE"))
 				default:
 					vals := em.sourceIn(in, "Top(g)")
-					rows = append(rows, at+" /\\ Len("+vals+") > 0 /\\ "+sl+".len + Len("+vals+") <= "+sl+".cap ->\n           [w |-> TRUE, hdr |-> FALSE, glob |-> \"\", id |-> "+sl+".arr.id, path |-> "+sl+".arr.path \\o <<"+sl+".off + "+sl+".len + 1>>]")
+					rows = append(rows, at+" /\\ Len("+vals+") > 0 /\\ "+sl+".len + Len("+vals+") <= "+sl+".cap ->\n           [w |-> TRUE, hdr |-> FALSE, atom |-> FALSE, wg |-> \"\", glob |-> \"\", id |-> "+sl+".arr.id, path |-> "+sl+".arr.path \\o <<"+sl+".off + "+sl+".len + 1>>]")
 					rows = append(rows, at+" /\\ Len("+vals+") > 0 /\\ "+sl+".len > 0 ->\n           "+whole("FALSE"))
 				}
+				continue
+			}
+			if !in.Atomic && (in.Op == OpWgWait || in.Op == OpWgAdd) && in.Loc.Kind != LLocal {
+				fr := "Top(g)"
+				cond := "At(g, \"" + in.Label + "\")"
+				kind, w := "wait", "FALSE"
+				if in.Op == OpWgAdd {
+					kind, w = "add", "TRUE"
+					cond += " /\\ " + em.read(in.Loc, fr) + " = 0 /\\ " + em.x(in.X, fr) + " > 0"
+				}
+				var where string
+				if in.Loc.Kind == LGlobal {
+					where = "glob |-> " + tlaString(in.Loc.Name) + ", id |-> <<>>, path |-> " + em.pathSeq(in.Loc.Path, fr)
+				} else {
+					p := em.x(in.Loc.Ptr, fr)
+					path := p + ".path"
+					if len(in.Loc.Path) > 0 {
+						path += " \\o " + em.pathSeq(in.Loc.Path, fr)
+					}
+					where = "glob |-> \"\", id |-> " + p + ".id, path |-> " + path
+				}
+				rows = append(rows, fmt.Sprintf("%s ->\n           [w |-> %s, hdr |-> FALSE, atom |-> FALSE, wg |-> %s, %s]", cond, w, tlaString(kind), where))
 				continue
 			}
 			loc, write, ok := in.access()
@@ -825,14 +860,14 @@ func (em *emitter) accessTable() string {
 				}
 				where = "glob |-> \"\", id |-> " + p + ".id, path |-> " + path
 			}
-			rows = append(rows, fmt.Sprintf("%s ->\n           [w |-> %s, hdr |-> %s, %s]", cond, tlaValue(write), tlaValue(loc.Header), where))
+			rows = append(rows, fmt.Sprintf("%s ->\n           [w |-> %s, hdr |-> %s, atom |-> %s, wg |-> \"\", %s]", cond, tlaValue(write), tlaValue(loc.Header), tlaValue(in.AtomicCall && in.Loc != nil), where))
 		}
 	}
 	var b strings.Builder
 	b.WriteString(`\* ---- data races ----
 
 \* Access(g): the shared memory goroutine g is about to read or write.
-NoAccess == [w |-> FALSE, hdr |-> FALSE, glob |-> "", id |-> <<>>, path |-> <<>>]
+NoAccess == [w |-> FALSE, hdr |-> FALSE, atom |-> FALSE, wg |-> "", glob |-> "", id |-> <<>>, path |-> <<>>]
 `)
 	if len(rows) == 0 {
 		b.WriteString("Access(g) == NoAccess\n")
@@ -845,10 +880,14 @@ NoAccess == [w |-> FALSE, hdr |-> FALSE, glob |-> "", id |-> <<>>, path |-> <<>>
 Races(a, b) ==
     /\ a.glob = b.glob /\ a.id = b.id
     /\ (a.glob # "" \/ a.id # <<>>)
-    /\ (a.w \/ b.w)
-    /\ IF a.hdr THEN IsPrefix(b.path, a.path)
-       ELSE IF b.hdr THEN IsPrefix(a.path, b.path)
-       ELSE IsPrefix(a.path, b.path) \/ IsPrefix(b.path, a.path)
+    /\ IF a.wg # "" \/ b.wg # ""
+       THEN \* WaitGroup: an Add that starts from zero must come before Wait
+            a.wg # "" /\ b.wg # "" /\ a.wg # b.wg /\ a.path = b.path
+       ELSE /\ (a.w \/ b.w)
+            /\ ~(a.atom /\ b.atom)   \* two sync/atomic operations do not race
+            /\ IF a.hdr THEN IsPrefix(b.path, a.path)
+               ELSE IF b.hdr THEN IsPrefix(a.path, b.path)
+               ELSE IsPrefix(a.path, b.path) \/ IsPrefix(b.path, a.path)
 \* Both goroutines could take their step now, so nothing orders the two.
 NoDataRace ==
     \A g, h \in DOMAIN routines : g # h => ~Races(Access(g), Access(h))
@@ -921,6 +960,22 @@ RECURSIVE Zeros(_, _)
 Zeros(k, z) == IF k <= 0 THEN <<>> ELSE <<z>> \o Zeros(k - 1, z)
 Seg(s) == IF s.len = 0 THEN <<>> ELSE SubSeq(Deref(s.arr), s.off + 1, s.off + s.len)
 Overwrite(a, at, vals) == SubSeq(a, 1, at) \o vals \o SubSeq(a, at + Len(vals) + 1, Len(a))
+
+\* The lock of a sync.Cond is a *sync.Mutex, a *sync.RWMutex (its write
+\* lock) or the read side of one, from RLocker.
+LockerHeld(l) ==
+    CASE l.type = "*sync.Mutex" -> Deref(l.val)
+      [] l.type = "*sync.RWMutex" -> Deref(l.val).w
+      [] OTHER -> Deref(l.val).r > 0
+LockerFree(l) ==
+    CASE l.type = "*sync.Mutex" -> ~Deref(l.val)
+      [] l.type = "*sync.RWMutex" -> ~Deref(l.val).w /\ Deref(l.val).r = 0
+      [] OTHER -> ~Deref(l.val).w /\ Deref(l.val).want = 0
+LockerSet(hp, l, on) ==
+    Store(hp, l.val,
+          CASE l.type = "*sync.Mutex" -> on
+            [] l.type = "*sync.RWMutex" -> [Deref(l.val) EXCEPT !.w = on]
+            [] OTHER -> [Deref(l.val) EXCEPT !.r = IF on THEN @ + 1 ELSE @ - 1])
 
 \* Each goroutine has a call stack; the last frame is the running one.
 Stack(g) == routines[g].stack
@@ -1083,7 +1138,7 @@ Return(g) ==
 	ids = sortedKeys(init.chans)
 	for i := len(ids) - 1; i >= 0; i-- {
 		c := init.chans[ids[i]]
-		chans = fmt.Sprintf("(%s :> [cap |-> %d, buf |-> %s, closed |-> %s]) @@ %s", tlaID(ids[i]), c.cap, tlaValue(c.buf), tlaValue(c.closed), chans)
+		chans = fmt.Sprintf("(%s :> [cap |-> %d, buf |-> %s, closed |-> %s, mode |-> %d]) @@ %s", tlaID(ids[i]), c.cap, tlaValue(c.buf), tlaValue(c.closed), c.mode, chans)
 	}
 	inits = append(inits, "chans = "+chans)
 	rs := "<<>>"

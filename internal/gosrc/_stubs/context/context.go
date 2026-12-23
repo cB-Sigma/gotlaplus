@@ -1,5 +1,8 @@
 // Package context is gotlaplus's stand-in for the standard context
 // package: cancellation, deadlines that can pass at any moment, and values.
+//
+// The functions marked gotlaplus:onestep run as a single step, which stands
+// for the lock the real package holds while it does the same work.
 package context
 
 import (
@@ -21,7 +24,6 @@ type Context interface {
 }
 
 type ctx struct {
-	lock     chan struct{} // a one-slot channel used as a mutex
 	done     chan struct{} // nil for a context that is never cancelled
 	err      error
 	children []*ctx
@@ -41,14 +43,11 @@ func (c *ctx) Err() error {
 	if c.source != nil {
 		return c.source.Err()
 	}
-	if c.done == nil {
-		return nil
-	}
-	c.lock <- struct{}{}
-	err := c.err
-	<-c.lock
-	return err
+	return c.state()
 }
+
+//gotlaplus:onestep
+func (c *ctx) state() error { return c.err }
 
 func (c *ctx) Value(key any) any {
 	for p := c; p != nil; p = p.parent {
@@ -66,7 +65,7 @@ func TODO() Context       { return background }
 
 // newChild makes a cancellable context under parent.
 func newChild(parent Context) *ctx {
-	c := &ctx{lock: make(chan struct{}, 1), done: make(chan struct{})}
+	c := &ctx{done: make(chan struct{})}
 	p, ok := parent.(*ctx)
 	if !ok {
 		return c
@@ -75,35 +74,38 @@ func newChild(parent Context) *ctx {
 	for p.source != nil {
 		p = p.source
 	}
-	if p.done == nil {
-		return c
+	if p.done != nil {
+		p.adopt(c)
 	}
-	p.lock <- struct{}{}
-	if p.err != nil {
-		err := p.err
-		<-p.lock
-		c.cancel(err)
-		return c
-	}
-	p.children = append(p.children, c)
-	<-p.lock
 	return c
 }
 
+// adopt makes c a child of p, or cancels c at once if p is already
+// cancelled.
+//
+//gotlaplus:onestep
+func (p *ctx) adopt(c *ctx) {
+	if p.err != nil {
+		c.err = p.err
+		close(c.done)
+		return
+	}
+	p.children = append(p.children, c)
+}
+
+// cancel marks c and everything under it as done.
+//
+//gotlaplus:onestep
 func (c *ctx) cancel(err error) {
-	c.lock <- struct{}{}
 	if c.err != nil {
-		<-c.lock
 		return
 	}
 	c.err = err
 	close(c.done)
-	kids := c.children
-	c.children = nil
-	<-c.lock
-	for _, k := range kids {
+	for _, k := range c.children {
 		k.cancel(err)
 	}
+	c.children = nil
 }
 
 func WithCancel(parent Context) (Context, CancelFunc) {
@@ -122,6 +124,12 @@ func WithTimeout(parent Context, timeout time.Duration) (Context, CancelFunc) {
 		}
 	}()
 	return c, func() { c.cancel(Canceled) }
+}
+
+// WithDeadline is WithTimeout: there is no clock, so any deadline can pass
+// at any moment.
+func WithDeadline(parent Context, deadline time.Time) (Context, CancelFunc) {
+	return WithTimeout(parent, 0)
 }
 
 func WithValue(parent Context, key, val any) Context {

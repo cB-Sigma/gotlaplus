@@ -223,8 +223,11 @@ func (b *fb) funcValue(fn *types.Func, at ast.Node) Expr {
 // methodValue is x.Method used as a value: the method bound to x.
 func (b *fb) methodValue(sel *ast.SelectorExpr) Expr {
 	s := b.l.info.Selections[sel]
-	if types.IsInterface(s.Recv()) || isSyncType(methodOwner(s)) {
-		b.l.fail(sel, "the method value %s on this type", sel.Sel.Name)
+	if isSyncType(methodOwner(s)) {
+		return b.syncFuncValue(sel)
+	}
+	if types.IsInterface(s.Recv()) {
+		b.l.fail(sel, "the method value %s on an interface", sel.Sel.Name)
 	}
 	fn := s.Obj().(*types.Func)
 	name := b.l.funcName(fn)
@@ -399,6 +402,17 @@ func (l *lowerer) buildDispatcher(spec *dispatch) {
 			l.fail(at, "the method %s on %s", method, dyn)
 		}
 		recv := d.dynRecv(Field{Local{x}, "val"}, dyn, index, fn, at)
+		if owner := fn.Type().(*types.Signature).Recv().Type(); isSyncType(owner) && !types.IsInterface(owner) {
+			// The method is promoted from an embedded sync object, as when
+			// a struct that embeds sync.Mutex is used as a sync.Locker.
+			if len(args) > 0 || len(rets) > 0 {
+				l.fail(at, "the method %s of an embedded sync.%s through an interface", method, syncName(owner))
+			}
+			d.syncCall(&Loc{Kind: LPtr, Ptr: recv}, syncName(owner), method, nil)
+			d.emit(&Instr{Op: OpRet})
+			d.fn.Instrs[br].Else = d.here()
+			continue
+		}
 		callee := l.funcName(fn)
 		if owner := fn.Type().(*types.Signature).Recv().Type(); types.IsInterface(owner) {
 			// The method comes from an interface embedded in the struct:
@@ -428,15 +442,27 @@ func (l *lowerer) buildDispatcher(spec *dispatch) {
 
 // errorText is err.Error() as a string, or "<nil>".
 func (b *fb) errorText(err Expr, t types.Type, at ast.Node) Expr {
+	return b.textOf(err, t, "Error", at)
+}
+
+// textOf is what the interface value's method returns, or "<nil>".
+func (b *fb) textOf(v Expr, t types.Type, method string, at ast.Node) Expr {
 	x := b.temp(nilIface())
-	b.emit(&Instr{Op: OpAssign, Dst: x, X: err})
+	b.emit(&Instr{Op: OpAssign, Dst: x, X: v})
 	text := b.temp(Seq{})
 	b.emit(&Instr{Op: OpAssign, Dst: text, X: StrLit{"<nil>"}})
 	br := b.emit(&Instr{Op: OpIf, X: Bin{"!=", Field{Local{x}, "type"}, Const{""}}})
-	b.invoke(Local{x}, t, "Error", nil, []string{text}, at)
+	b.invoke(Local{x}, t, method, nil, []string{text}, at)
 	b.fn.Instrs[br].Else = b.here()
 	return Local{text}
 }
+
+// stringerType is interface{ String() string }, as in fmt.Stringer.
+var stringerType = func() *types.Interface {
+	str := types.Typ[types.String]
+	sig := types.NewSignatureType(nil, nil, nil, nil, types.NewTuple(types.NewVar(token.NoPos, nil, "", str)), false)
+	return types.NewInterfaceType([]*types.Func{types.NewFunc(token.NoPos, nil, "String", sig)}, nil).Complete()
+}()
 
 // errorf lowers fmt.Errorf: an errors.Wrapped holding the message and the
 // %w operand.
@@ -723,20 +749,28 @@ func (b *fb) sprintfCheck(text string, args []ast.Expr) (kinds []byte, problem s
 		return nil, "a format whose verbs do not match its arguments"
 	}
 	kinds = []byte{}
-	for _, a := range args {
+	var verbs []byte
+	for _, p := range pieces {
+		if p.verb != 0 {
+			verbs = append(verbs, p.verb)
+		}
+	}
+	for i, a := range args {
 		t := b.typeOf(a)
 		basic, isBasic := t.Underlying().(*types.Basic)
 		switch {
+		case verbs[i] != 'd' && types.Implements(t, errorType.Underlying().(*types.Interface)):
+			kinds = append(kinds, 'e') // fmt calls its Error method
+		case verbs[i] != 'd' && types.Implements(t, stringerType):
+			kinds = append(kinds, 'S') // fmt calls its String method
 		case isBasic && basic.Info()&types.IsInteger != 0:
 			kinds = append(kinds, 'i')
 		case isBasic && basic.Info()&types.IsString != 0:
 			kinds = append(kinds, 's')
 		case isBasic && basic.Info()&types.IsBoolean != 0:
 			kinds = append(kinds, 'b')
-		case types.Implements(t, errorType.Underlying().(*types.Interface)):
-			kinds = append(kinds, 'e')
 		default:
-			return nil, "formatting a value of type " + b.l.tag(t) + " (only integers, strings, booleans and errors can be formatted)"
+			return nil, "formatting a value of type " + b.l.tag(t) + " (integers, strings, booleans, errors and types with a String method can be formatted)"
 		}
 	}
 	return kinds, ""
@@ -752,6 +786,12 @@ func (b *fb) sprintfText(text string, at ast.Expr, args []ast.Expr, first Expr) 
 	}
 	out := Sprintf{Format: text, Kinds: kinds}
 	for i, a := range args {
+		if kinds[i] == 'S' {
+			val := b.conv(b.expr(a), b.typeOf(a), stringerType)
+			out.Args = append(out.Args, b.textOf(val, stringerType, "String", a))
+			out.Kinds[i] = 's'
+			continue
+		}
 		if kinds[i] != 'e' {
 			out.Args = append(out.Args, b.expr(a))
 			continue

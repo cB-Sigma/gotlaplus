@@ -1,4 +1,4 @@
-// want: data race: g1 writes at map_race.go:14 while g2 writes at map_race.go:14
+// want: data race on a map: g1 writes at map_race.go:14 while g2 writes at map_race.go:14
 package main
 
 import "sync"

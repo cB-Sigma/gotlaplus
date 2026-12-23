@@ -303,6 +303,8 @@ const (
 	OpPick                 // call any of Alts (API mode)
 	OpResults              // Rets = the results of the call that just returned
 	OpDelete               // delete the map entry at Loc
+	OpArm                  // Dst = whether the timer channel X was armed; then arm or disarm it
+	OpChanLen              // Dst = len(X) or cap(X) of a channel
 	OpSeg                  // Dst = the elements of the slice X, as a sequence
 	OpAppend               // Dst = append(X, Args...) or append(X, Y...)
 	OpCopy                 // Dst = copy(X, Y)
@@ -375,16 +377,26 @@ type Instr struct {
 	Desc   string // how a trace describes the step
 	reads  bool   // an expression reads shared memory
 	RW     bool   // the lock is a sync.RWMutex
+	// Atomic marks an instruction inside a function that runs as one step,
+	// such as an operation of sync/atomic. AtomicCall marks a call of such a
+	// function; Loc is then the memory it works on.
+	Atomic     bool
+	AtomicCall bool
 }
 
 // Visible reports whether other goroutines can observe or affect the step.
 // Steps that are not visible never branch and are always enabled, so the
 // search runs them eagerly.
 func (in *Instr) Visible() bool {
+	if in.Atomic {
+		return false
+	}
 	switch in.Op {
+	case OpCall:
+		return in.AtomicCall
 	case OpAssign, OpIf:
 		return in.reads
-	case OpJump, OpCall, OpRet, OpGo, OpDefer, OpNew, OpMakeChan, OpPanic, OpResults, OpRecover, OpExit:
+	case OpJump, OpRet, OpGo, OpDefer, OpNew, OpMakeChan, OpPanic, OpResults, OpRecover, OpExit:
 		return false
 	case OpLoad, OpStore, OpDelete:
 		return in.Loc.shared()
@@ -395,7 +407,12 @@ func (in *Instr) Visible() bool {
 // access reports the shared memory an instruction reads or writes, if any.
 // By construction an instruction touches at most one shared location.
 func (in *Instr) access() (loc *Loc, write, ok bool) {
+	if in.Atomic {
+		return nil, false, false
+	}
 	switch in.Op {
+	case OpCall:
+		return in.Loc, true, in.AtomicCall && in.Loc != nil
 	case OpLoad:
 		return in.Loc, false, in.Loc.shared()
 	case OpStore, OpDelete:

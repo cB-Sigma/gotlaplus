@@ -5,6 +5,19 @@ order: 9
 ---
 The [examples](../examples/) are textbook problems. This page is the other kind of evidence: bugs that real projects shipped, noticed and fixed.
 
+## As plain Go
+
+[`examples/check/realbugs`](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/check/realbugs) has the same bugs as ordinary Go programs with no gotlaplus imports, two for each bug:
+
+```sh
+gotlaplus check examples/check/realbugs/kubernetes5316/bug     # reports a goroutine leak
+gotlaplus check examples/check/realbugs/kubernetes5316/fixed   # passes
+```
+
+`gotlaplus check` reports every one of the <!--bugs:count--> before its fix and passes it after, and TLC and the built-in search agree on all of them. 69 are reported as a deadlock, 69 as a data race, 22 as a goroutine leak, 15 as a panic and 1 as a rule that is false.
+
+The rest of this page describes the versions written with the library.
+
 ## What was done
 
 For each bug there is a package under [`examples/realbugs`](https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs) with one function, `Model(fixed bool)`. With `fixed` false it is the design as it was before the upstream fix; with `fixed` true the upstream fix is applied. Each package has two tests:

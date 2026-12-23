@@ -8,7 +8,7 @@
 // statement, so a stop that came before a handler had been scheduled did not
 // wait for it.
 //
-// want: panic: stop returned before every handler finished
+// want: data race on a WaitGroup
 package main
 
 import (

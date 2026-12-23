@@ -8,7 +8,7 @@
 // after it had returned, so the Add raced with the Wait and a worker could
 // start on a stopper that had finished stopping.
 //
-// want: invariant: StopWaitsForWorkers is false
+// want: data race on a WaitGroup
 package main
 
 import "sync"

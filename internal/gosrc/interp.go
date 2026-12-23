@@ -10,6 +10,7 @@ import (
 type deferred struct {
 	fn   string
 	args []Value
+	site *Instr
 }
 
 type frame struct {
@@ -18,6 +19,9 @@ type frame struct {
 	locals map[string]Value
 	defers []deferred
 	ret    []Value
+	// site is the instruction that started this frame: a call, a go
+	// statement or a defer. It is not part of the state.
+	site *Instr
 }
 
 type goroutine struct {
@@ -34,6 +38,9 @@ type chanState struct {
 	cap    int
 	buf    Seq
 	closed bool
+	// mode is 1 for the channel of a timer that can still fire and 2 for a
+	// running ticker's: a receive from it can succeed at any moment.
+	mode int
 }
 
 // State is one snapshot of the program.
@@ -91,7 +98,7 @@ func (s *State) key(p *Program) string {
 	b.WriteByte('|')
 	for _, id := range sortedKeys(s.chans) {
 		c := s.chans[id]
-		fmt.Fprintf(&b, "%s=%d,%v,", id, c.cap, c.closed)
+		fmt.Fprintf(&b, "%s=%d,%v,%d,", id, c.cap, c.closed, c.mode)
 		encode(&b, c.buf)
 	}
 	b.WriteByte('|')
@@ -451,6 +458,55 @@ func (e env) path(p []PathElem) []any {
 	return out
 }
 
+// A sync.Cond's lock is a sync.Locker: a *sync.Mutex, a *sync.RWMutex (its
+// write lock) or the read side of one, from RLocker.
+func (e env) lockerState(l Rec) (Value, *Loc) {
+	loc := &Loc{Kind: LPtr, Ptr: Const{l.get("val")}}
+	return e.read(loc), loc
+}
+
+func (e env) lockerHeld(l Rec) bool {
+	v, _ := e.lockerState(l)
+	switch l.get("type") {
+	case "*sync.Mutex":
+		return v.(bool)
+	case "*sync.RWMutex":
+		return v.(Rec).get("w").(bool)
+	case "*sync.rlocker":
+		return v.(Rec).get("r").(int) > 0
+	}
+	panic(runtimeError("sync.Cond with a Locker gotlaplus does not know"))
+}
+
+func (e env) lockerFree(l Rec) bool {
+	v, _ := e.lockerState(l)
+	switch l.get("type") {
+	case "*sync.Mutex":
+		return !v.(bool)
+	case "*sync.RWMutex":
+		return !v.(Rec).get("w").(bool) && v.(Rec).get("r").(int) == 0
+	}
+	return !v.(Rec).get("w").(bool) && v.(Rec).get("want").(int) == 0
+}
+
+func (e env) lockerSet(l Rec, on bool) {
+	v, loc := e.lockerState(l)
+	switch l.get("type") {
+	case "*sync.Mutex":
+		e.write(loc, on)
+	case "*sync.RWMutex":
+		e.write(loc, v.(Rec).with("w", on))
+	default:
+		n := v.(Rec).get("r").(int)
+		if on {
+			n++
+		} else {
+			n--
+		}
+		e.write(loc, v.(Rec).with("r", n))
+	}
+}
+
 // segment is the elements a slice covers.
 func (e env) segment(sl Rec) Seq {
 	n := sl.Vals[2].(int)
@@ -600,9 +656,28 @@ func (m *Machine) successors(s *State) []succ {
 func (m *Machine) describe(g *goroutine, in *Instr, note string) Step {
 	st := Step{G: g.id, Note: note}
 	if in != nil {
-		st.Label, st.Line, st.File, st.Src = in.Label, in.Pos.Line, in.Pos.Filename, in.Src
+		st.Label = in.Label
+		shown := m.shown(g, in)
+		st.Line, st.File, st.Src = shown.Pos.Line, shown.Pos.Filename, shown.Src
 	}
 	return st
+}
+
+func builtIn(in *Instr) bool { return strings.HasPrefix(in.Pos.Filename, "gotlaplus/") }
+
+// shown is the instruction to show for a step: the step itself, or, when it
+// is inside one of gotlaplus's own packages, the user's line that called
+// into it.
+func (m *Machine) shown(g *goroutine, in *Instr) *Instr {
+	if !builtIn(in) {
+		return in
+	}
+	for i := len(g.stack) - 1; i >= 0; i-- {
+		if site := g.stack[i].site; site != nil && !builtIn(site) {
+			return site
+		}
+	}
+	return in
 }
 
 // guarded runs body on a copy of s for goroutine id. A failed check or a
@@ -674,6 +749,7 @@ func (m *Machine) stepLocal(s *State, id string) []succ {
 			d := f.defers[n-1]
 			f.defers = f.defers[: n-1 : n-1]
 			g.stack = append(g.stack, m.newFrame(d.fn, d.args))
+			g.stack[len(g.stack)-1].site = d.site
 			st.Note = "run deferred call"
 			return []succ{{ns, st}}
 		}
@@ -698,7 +774,26 @@ func (m *Machine) stepLocal(s *State, id string) []succ {
 		m.leave(ns, g, f, &st)
 		return []succ{{ns, st}}
 	}
+	if !isSimple(in.Op) {
+		// An operation that would normally be a step of its own, inside a
+		// function that runs as one step.
+		ids := sortedKeys(s.gs)
+		out := m.stepVisible(s, id, ids)
+		if len(out) == 0 {
+			panic("gosrc: " + in.Label + " blocks inside a function that must run as one step")
+		}
+		return out[:1]
+	}
 	return []succ{m.guarded(s, id, in, m.simple(in))}
+}
+
+func isSimple(op Op) bool {
+	switch op {
+	case OpAssign, OpLoad, OpStore, OpJump, OpIf, OpCall, OpRet, OpGo, OpDefer, OpNew, OpMakeChan, OpPanic,
+		OpResults, OpRecover, OpExit, OpSeg, OpAppend, OpCopy, OpDelete, OpChanLen, OpArm:
+		return true
+	}
+	return false
 }
 
 // leave pops g's top frame f, handing its results to the caller. The
@@ -739,6 +834,21 @@ func (m *Machine) simple(in *Instr) func(ns *State, g *goroutine, f *frame, e en
 				p := e.eval(in.Loc.Ptr).(Ptr)
 				m, _ := ns.heap[p.ID].(MapVal)
 				f.locals[in.Ok] = m.find(e.eval(in.Loc.Path[0].Key)) >= 0
+			}
+		case OpArm:
+			ch := e.eval(in.X).(Chan)
+			c := ns.chans[ch.ID]
+			f.locals[in.Dst] = c.mode > 0
+			c.mode = map[string]int{"timer": 1}[in.Fn]
+			ns.chans[ch.ID] = c
+		case OpChanLen:
+			f.locals[in.Dst] = 0
+			if ch := e.eval(in.X).(Chan); ch.ID != "" {
+				c := ns.chans[ch.ID]
+				f.locals[in.Dst] = len(c.buf)
+				if in.Fn == "cap" {
+					f.locals[in.Dst] = c.cap
+				}
 			}
 		case OpSeg:
 			f.locals[in.Dst] = e.segment(e.eval(in.X).(Rec))
@@ -786,6 +896,7 @@ func (m *Machine) simple(in *Instr) func(ns *State, g *goroutine, f *frame, e en
 		case OpCall:
 			fn, args := m.callee(in, e)
 			g.stack = append(g.stack, m.newFrame(fn, args))
+			g.stack[len(g.stack)-1].site = in
 		case OpResults:
 			for i, dst := range in.Rets {
 				f.locals[dst] = g.ret[i]
@@ -802,10 +913,11 @@ func (m *Machine) simple(in *Instr) func(ns *State, g *goroutine, f *frame, e en
 			g.kids++
 			child := fmt.Sprintf("%s.%d", g.id, g.kids)
 			ns.gs[child] = &goroutine{id: child, stack: []*frame{m.newFrame(fn, args)}}
+			ns.gs[child].stack[0].site = m.shown(g, in)
 			return "start " + goroutineName(m.P, child)
 		case OpDefer:
 			fn, args := m.callee(in, e)
-			f.defers = append(f.defers[:len(f.defers):len(f.defers)], deferred{fn, args})
+			f.defers = append(f.defers[:len(f.defers):len(f.defers)], deferred{fn, args, in})
 		case OpNew:
 			g.n++
 			oid := fmt.Sprintf("%s.%d", g.id, g.n)
@@ -815,7 +927,7 @@ func (m *Machine) simple(in *Instr) func(ns *State, g *goroutine, f *frame, e en
 			n := e.eval(in.X).(int)
 			g.n++
 			cid := fmt.Sprintf("%s.%d", g.id, g.n)
-			ns.chans[cid] = chanState{cap: n, buf: Seq{}}
+			ns.chans[cid] = chanState{cap: n, buf: Seq{}, mode: map[string]int{"timer": 1, "ticker": 2}[in.Fn]}
 			f.locals[in.Dst] = Chan{cid}
 		case OpPanic:
 			return "panic: " + panicText(e.eval(in.X))
@@ -899,7 +1011,7 @@ func (m *Machine) stepVisible(s *State, id string, ids []string) []succ {
 		return one(func(*State, *goroutine, *frame, env) string { return "" })
 	}
 	switch in.Op {
-	case OpLoad, OpStore, OpAssign, OpIf, OpDelete, OpSeg, OpAppend, OpCopy:
+	case OpLoad, OpStore, OpAssign, OpIf, OpDelete, OpSeg, OpAppend, OpCopy, OpCall, OpChanLen, OpArm:
 		return []succ{m.guarded(s, id, in, m.simple(in))}
 	case OpChooseFrom:
 		var out []succ
@@ -1006,22 +1118,20 @@ func (m *Machine) stepVisible(s *State, id string, ids []string) []succ {
 	case OpCondWait1:
 		return one(func(ns *State, g *goroutine, f *frame, e env) string {
 			c := e.read(in.Loc).(Rec)
-			mu := &Loc{Kind: LPtr, Ptr: Const{c.get("L")}}
-			if !e.read(mu).(bool) {
+			if !e.lockerHeld(c.get("L").(Rec)) {
 				return "panic: sync: unlock of unlocked mutex"
 			}
-			e.write(mu, false)
+			e.lockerSet(c.get("L").(Rec), false)
 			e.write(in.Loc, c.with("waiters", append(append(Seq(nil), c.get("waiters").(Seq)...), GID(g.id))))
 			return ""
 		})
 	case OpCondWait2:
 		c := e0.read(in.Loc).(Rec)
-		mu := &Loc{Kind: LPtr, Ptr: Const{c.get("L")}}
-		if hasWaiter(c.get("waiters").(Seq), id) || e0.read(mu).(bool) {
+		if hasWaiter(c.get("waiters").(Seq), id) || !e0.lockerFree(c.get("L").(Rec)) {
 			return nil
 		}
 		return one(func(ns *State, g *goroutine, f *frame, e env) string {
-			e.write(mu, true)
+			e.lockerSet(c.get("L").(Rec), true)
 			return ""
 		})
 	case OpSignal:
@@ -1155,6 +1265,25 @@ func (m *Machine) stepSelect(s *State, id string, ids []string, in *Instr, e0 en
 		}
 		// Receive.
 		_ = ci
+		if cs.mode > 0 && len(cs.buf) == 0 {
+			// A timer or ticker fires: now is as good a moment as any.
+			out = append(out, m.guarded(s, id, in, func(ns *State, g *goroutine, f *frame, e env) string {
+				f.pc = c.Next
+				if c.Dst != "" {
+					f.locals[c.Dst] = c.Zero
+				}
+				if c.Ok != "" {
+					f.locals[c.Ok] = true
+				}
+				c2 := ns.chans[ch.ID]
+				if c2.mode == 1 {
+					c2.mode = 0
+					ns.chans[ch.ID] = c2
+				}
+				return "the timer fires"
+			}))
+			continue
+		}
 		if len(cs.buf) > 0 {
 			out = append(out, m.guarded(s, id, in, func(ns *State, g *goroutine, f *frame, e env) string {
 				f.pc = c.Next
@@ -1260,6 +1389,9 @@ type access struct {
 	g      string
 	in     *Instr
 	write  bool
+	atomic bool   // an operation of sync/atomic
+	wg     string // "add" for a WaitGroup.Add from zero, "wait" for a Wait
+	isMap  bool
 	header bool
 	root   string
 	path   []any
@@ -1287,6 +1419,29 @@ func (m *Machine) pendingAccess(s *State, g *goroutine) (a access, ok bool) {
 	if in.Op == OpSeg || in.Op == OpAppend || in.Op == OpCopy {
 		return m.sliceAccess(s, g, in)
 	}
+	if !in.Atomic && (in.Op == OpWgWait || in.Op == OpWgAdd) {
+		// Add from zero must happen before Wait: the two pending at once
+		// is the misuse the race detector reports.
+		e := env{s, g.stack[len(g.stack)-1]}
+		a = access{g: g.id, in: m.shown(g, in), wg: "wait", path: e.path(in.Loc.Path)}
+		if in.Op == OpWgAdd {
+			if e.read(in.Loc).(int) != 0 || e.eval(in.X).(int) <= 0 {
+				return a, false
+			}
+			a.wg, a.write = "add", true
+		}
+		if in.Loc.Kind == LGlobal {
+			a.root = "G" + in.Loc.Name
+			return a, true
+		}
+		if in.Loc.Kind == LLocal {
+			return a, false
+		}
+		p := e.eval(in.Loc.Ptr).(Ptr)
+		a.root = "H" + p.ID
+		a.path = append(append([]any(nil), p.Path...), a.path...)
+		return a, p.ID != ""
+	}
 	loc, write, has := in.access()
 	if !has {
 		return a, false
@@ -1306,7 +1461,7 @@ func (m *Machine) pendingAccess(s *State, g *goroutine) (a access, ok bool) {
 			return a, false
 		}
 	}
-	a = access{g: g.id, in: in, write: write, header: loc.Header, path: e.path(loc.Path)}
+	a = access{g: g.id, in: m.shown(g, in), write: write, atomic: in.AtomicCall, header: loc.Header, isMap: loc.Map, path: e.path(loc.Path)}
 	if loc.Kind == LGlobal {
 		a.root = "G" + loc.Name
 		return a, true
@@ -1330,7 +1485,7 @@ func (m *Machine) sliceAccess(s *State, g *goroutine, in *Instr) (access, bool) 
 	e := env{s, g.stack[len(g.stack)-1]}
 	sl := e.eval(in.X).(Rec)
 	arr, off, n, c := sl.Vals[0].(Ptr), sl.Vals[1].(int), sl.Vals[2].(int), sl.Vals[3].(int)
-	a := access{g: g.id, in: in, root: "H" + arr.ID, path: append([]any(nil), arr.Path...)}
+	a := access{g: g.id, in: m.shown(g, in), root: "H" + arr.ID, path: append([]any(nil), arr.Path...)}
 	switch in.Op {
 	case OpSeg:
 		return a, n > 0
@@ -1365,7 +1520,10 @@ func isPrefix(p, q []any) bool {
 // conflict reports whether two pending accesses are a data race: the same
 // memory, at least one a write.
 func conflict(a, b access) bool {
-	if a.root != b.root || (!a.write && !b.write) {
+	if a.wg != "" || b.wg != "" {
+		return a.root == b.root && a.wg != "" && b.wg != "" && a.wg != b.wg && len(a.path) == len(b.path) && isPrefix(a.path, b.path)
+	}
+	if a.root != b.root || (!a.write && !b.write) || (a.atomic && b.atomic) {
 		return false
 	}
 	switch {
@@ -1406,6 +1564,24 @@ func (m *Machine) race(s *State) *Violation {
 				what = " on " + a.root[1:]
 			} else if name, ok := m.P.HeapNames[a.root[1:]]; ok {
 				what = " on " + name
+			} else if a.isMap || b.isMap {
+				what = " on a map"
+			} else if n := len(a.path); n > 0 {
+				if field, isField := a.path[n-1].(string); isField {
+					what = " on field " + field
+				}
+			}
+			if a.wg != "" {
+				if a.wg != "add" {
+					a, b = b, a
+				}
+				return &Violation{Kind: Race, Subject: " on a WaitGroup", Message: fmt.Sprintf("%s calls Add at %s:%d while %s is in Wait at %s:%d; an Add that starts from zero must happen before Wait",
+					goroutineName(m.P, a.g), filepath.Base(a.in.Pos.Filename), a.in.Pos.Line,
+					goroutineName(m.P, b.g), filepath.Base(b.in.Pos.Filename), b.in.Pos.Line),
+					Blocked: []string{
+						fmt.Sprintf("%s is about to run %s:%d  %s", goroutineName(m.P, a.g), filepath.Base(a.in.Pos.Filename), a.in.Pos.Line, a.in.Src),
+						fmt.Sprintf("%s is about to run %s:%d  %s", goroutineName(m.P, b.g), filepath.Base(b.in.Pos.Filename), b.in.Pos.Line, b.in.Src),
+					}}
 			}
 			return &Violation{Kind: Race, Message: fmt.Sprintf("%s writes at %s:%d while %s %s at %s:%d",
 				goroutineName(m.P, a.g), filepath.Base(a.in.Pos.Filename), a.in.Pos.Line,

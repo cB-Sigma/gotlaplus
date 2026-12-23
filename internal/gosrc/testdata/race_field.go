@@ -1,4 +1,4 @@
-// want: data race: g1 writes at race_field.go:14 while g2 reads at race_field.go:14
+// want: data race on field a: g1 writes at race_field.go:14 while g2 reads at race_field.go:14
 package main
 
 import "sync"

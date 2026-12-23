@@ -144,7 +144,7 @@ func (m *Machine) stuck(s *State) *Violation {
 		v.Message = fmt.Sprintf("main returned, but %d goroutine%s can never finish", n, map[bool]string{true: "", false: "s"}[n == 1])
 	}
 	for _, id := range sortedKeys(s.gs) {
-		in := m.instr(s.gs[id])
+		in := m.shown(s.gs[id], m.instr(s.gs[id]))
 		v.Blocked = append(v.Blocked, fmt.Sprintf("%s is stuck at %s:%d  %s", goroutineName(m.P, id), filepath.Base(in.Pos.Filename), in.Pos.Line, in.Src))
 	}
 	return v
@@ -167,6 +167,9 @@ func (v *Violation) Format(p *Program) string {
 	for _, st := range v.Trace {
 		if st.Line == 0 && !strings.HasPrefix(st.Note, "call ") {
 			continue // returning and other bookkeeping
+		}
+		if strings.HasPrefix(st.File, "gotlaplus/") {
+			continue // inside a built-in package, with no user line to show
 		}
 		r := row{g: st.G, line: st.Line, who: goroutineName(p, st.G), text: st.Src, note: st.Note,
 			loc: fmt.Sprintf("%s:%d", filepath.Base(st.File), st.Line)}

@@ -1,6 +1,6 @@
 # Real bugs, as plain Go
 
-174 concurrency bugs that open-source Go projects found and fixed, each as two
+176 concurrency bugs that open-source Go projects found and fixed, each as two
 ordinary Go programs with no gotlaplus imports:
 
     <name>/bug/main.go     the code as it was: gotlaplus check reports it
@@ -16,11 +16,11 @@ and on its `// want:` line what gotlaplus reports.
 
 | Reported as | Bugs |
 | --- | --- |
-| deadlock | 68 |
-| data race | 64 |
+| deadlock | 69 |
+| data race | 69 |
 | goroutine leak | 22 |
-| panic | 17 |
-| a rule that is false | 3 |
+| panic | 15 |
+| a rule that is false | 1 |
 
 Read this before quoting the number:
 

@@ -68,7 +68,7 @@ func (ld *loader) ImportFrom(p, dir string, _ types.ImportMode) (*types.Package,
 			e := path.Base(name)
 			src, _ := stubs.ReadFile(name)
 			shown := "gotlaplus/" + p + "/" + e
-			f, err := parser.ParseFile(ld.fset, shown, src, parser.SkipObjectResolution)
+			f, err := parser.ParseFile(ld.fset, shown, src, parser.SkipObjectResolution|parser.ParseComments)
 			if err != nil {
 				return nil, err
 			}

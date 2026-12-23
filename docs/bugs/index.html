@@ -59,6 +59,12 @@
     <h1>Real bugs</h1>
     <p class="lede">&lt;!--bugs:count--&gt; concurrency bugs that were reported and fixed in Kubernetes, Docker, etcd, CockroachDB, gRPC and other Go projects, each written as a model that the checker fails before the fix and passes after it.</p>
     <p>The <a href="../examples/">examples</a> are textbook problems. This page is the other kind of evidence: bugs that real projects shipped, noticed and fixed.</p>
+<h2 id="as-plain-go">As plain Go</h2>
+<p><a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/check/realbugs"><code>examples/check/realbugs</code></a> has the same bugs as ordinary Go programs with no gotlaplus imports, two for each bug:</p>
+<pre class="chroma"><code><span class="line"><span class="cl">gotlaplus check examples/check/realbugs/kubernetes5316/bug     <span class="c1"># reports a goroutine leak</span>
+</span></span><span class="line"><span class="cl">gotlaplus check examples/check/realbugs/kubernetes5316/fixed   <span class="c1"># passes</span>
+</span></span></code></pre><p><code>gotlaplus check</code> reports every one of the 176 before its fix and passes it after, and TLC and the built-in search agree on all of them. 69 are reported as a deadlock, 69 as a data race, 22 as a goroutine leak, 15 as a panic and 1 as a rule that is false.</p>
+<p>The rest of this page describes the versions written with the library.</p>
 <h2 id="what-was-done">What was done</h2>
 <p>For each bug there is a package under <a href="https://github.com/cB-Sigma/gotlaplus/tree/main/examples/realbugs"><code>examples/realbugs</code></a> with one function, <code>Model(fixed bool)</code>. With <code>fixed</code> false it is the design as it was before the upstream fix; with <code>fixed</code> true the upstream fix is applied. Each package has two tests:</p>
 <ul>

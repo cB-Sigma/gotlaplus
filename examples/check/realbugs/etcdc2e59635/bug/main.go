@@ -8,7 +8,7 @@
 // statement. A stop that ran before the goroutine was scheduled saw a zero
 // counter and returned while the post was still to come.
 //
-// want: panic: stop returned before the post had finished
+// want: data race on a WaitGroup
 package main
 
 import (

@@ -33,13 +33,14 @@ It never skips a construct silently.
 | Loop variables | One per iteration, as Go 1.22 specifies. |
 | Channels, `make(chan T, n)`, send, receive, `close`, `range` | Buffered and unbuffered. Send on a closed channel and closing twice are panics. |
 | `select`, with or without `default` | Any ready case can be taken. |
-| `<-time.After(d)` as a `select` case, `time.NewTimer`, `time.AfterFunc`, `time.NewTicker`, `time.Tick` | A timeout, timer or ticker can fire at any moment. |
-| `sync.Mutex`, `sync.RWMutex` | A waiting writer blocks new readers, as in Go. |
-| `sync.WaitGroup`, `sync.Once`, `sync.Cond` | `Signal` wakes any one waiter. A negative counter is a panic. |
-| `sync/atomic` | The functions on `int32` and `int64`, and `atomic.Int32`, `Int64`, `Bool` and `Value`. |
+| `time.After`, `time.NewTimer`, `time.AfterFunc`, `time.NewTicker`, `time.Tick`, `Stop`, `Reset` | A timeout, timer or ticker can fire at any moment. |
+| `sync.Mutex`, `sync.RWMutex`, `RLocker`, `sync.Locker` | A waiting writer blocks new readers, as in Go. |
+| `sync.WaitGroup`, `sync.Once`, `sync.Cond` | `Signal` wakes any one waiter. A negative counter is a panic. An `Add` that starts from zero while another goroutine is in `Wait` is reported as a data race, as Go's race detector does. |
+| `sync/atomic` | The functions on `int32`, `int64`, `uint32` and `uint64`, and `atomic.Int32`, `Int64`, `Uint32`, `Uint64`, `Bool`, `Value` and `Pointer[T]`. Each operation is one step. |
+| `len(ch)`, `cap(ch)` | The number of values waiting in a channel, and its size. |
 | `context` | `Background`, `TODO`, `WithCancel`, `WithTimeout`, `WithValue`, `Done`, `Err`, `Value`. A deadline can pass at any moment. |
 | `errors` | `New`, `Is`, `As`, `Unwrap`. Errors compare by identity, as in Go. |
-| `fmt.Sprintf`, `fmt.Errorf` | The verbs `%d %s %v %t %q %w` on integers, strings, booleans and errors. |
+| `fmt.Sprintf`, `fmt.Errorf` | The verbs `%d %s %v %t %q %w` on integers, strings, booleans, errors and types with a `String` method. |
 | `strings` | `Contains`, `Index`, `HasPrefix`, `HasSuffix`, `Split`, `Join`, `Fields`, `Trim*`, `Replace`, `ToUpper`, `ToLower`, `Repeat`, `Count`, `Compare`, `EqualFold`, `Builder`. |
 | `strconv` | `Itoa`, `Atoi`, `FormatBool`, `ParseBool`, `Quote`. A parse error is `strconv.ErrSyntax`. |
 | `bytes` | `Equal`, `Index`, `Contains`, `HasPrefix`, `HasSuffix`, `TrimSpace`, `ToUpper`, `ToLower`, `Join`, `Buffer`. |
@@ -81,10 +82,10 @@ TLA+ has only integers, so a `float64` is an exact fraction kept in lowest terms
 
 ## What is modelled differently from Go
 
-- **Time.** There is no clock. A timeout or a deadline can fire at any moment and a sleep takes no time.
+- **Time.** There is no clock. A timeout or a deadline can fire at any moment and a sleep takes no time. Durations keep their order but not their size: each unit is ten of the one below, so `time.Second` is 10 milliseconds, because TLC's integers are 32 bits wide.
+- **Unsigned integers.** They do not wrap around.
 - **Program exit.** Goroutines keep running after `main` returns, so that one stuck for ever can be reported as a leak.
 - **`recover`.** It stops a panic when called from any function a deferred call runs, not only from the deferred function itself.
-- **`sync/atomic`.** Each operation is a short critical section, which gives the same results as the real lock-free one and more steps.
 - **Slice growth.** When `append` runs out of room the new array has twice the capacity. Go's growth depends on the element size, so code that relies on the exact capacity after an append can behave differently.
 - **Garbage.** Arrays and other heap objects are never freed. A package checked by calling its functions for ever can therefore keep reaching new states; limit it with `-calls`.
 - **Weak memory.** Every read sees the latest write.

@@ -52,6 +52,11 @@ type lowerer struct {
 	// interface.
 	dispatchers []*dispatch
 	boxed       []types.Type
+	// atomic lists the stand-in functions marked //gotlaplus:atomic: they
+	// run as one step.
+	// onestep lists those that stand for a locked section rather than for
+	// a sync/atomic operation: what they touch is not a data race.
+	atomic, onestep map[string]bool
 }
 
 type dispatch struct {
@@ -79,7 +84,7 @@ func Translate(files []string, opts Options) (prog *Program, err error) {
 		return nil, err
 	}
 	l := &lowerer{fset: ld.fset, info: ld.info, pkg: main.pkg, units: ld.units, opts: opts, lines: ld.lines, escaped: map[types.Object]bool{},
-		heapID: map[types.Object]string{}, decls: map[string]*ast.FuncDecl{}, lits: map[string]int{}, instances: map[string]*instance{}}
+		heapID: map[types.Object]string{}, decls: map[string]*ast.FuncDecl{}, lits: map[string]int{}, instances: map[string]*instance{}, atomic: map[string]bool{}, onestep: map[string]bool{}}
 	defer func() {
 		if r := recover(); r != nil {
 			if u, ok := r.(*Unsupported); ok {
@@ -141,6 +146,15 @@ func (b *fb) isTimeAfter(call *ast.CallExpr) bool {
 	return false
 }
 
+// isAtomic reports whether the function, or the generic function it is a
+// copy of, is marked to run as one step.
+func (l *lowerer) isAtomic(name string) bool {
+	if inst := l.instances[name]; inst != nil {
+		name = inst.decl
+	}
+	return l.atomic[name]
+}
+
 // qualified is a package-level name as the program knows it: bare in the
 // package being checked, prefixed with the package name elsewhere.
 func (l *lowerer) qualified(obj types.Object) string {
@@ -168,6 +182,17 @@ func (l *lowerer) run() {
 					continue
 				}
 				l.decls[name] = fd
+				if fd.Doc != nil {
+					for _, c := range fd.Doc.List {
+						switch c.Text {
+						case "//gotlaplus:atomic":
+							l.atomic[name] = true
+						case "//gotlaplus:onestep":
+							l.atomic[name] = true
+							l.onestep[name] = true
+						}
+					}
+				}
 				if u.pkg == l.pkg && fd.Recv == nil && fd.Name.Name == "main" && l.pkg.Name() == "main" {
 					hasMain = true
 				}
@@ -404,6 +429,7 @@ func (l *lowerer) lowerDecl(name string) {
 		fd = l.decls[inst.decl]
 		b.env = inst.env
 	}
+	b.atomic = l.isAtomic(name)
 	if fd.Recv != nil {
 		for _, f := range fd.Recv.List {
 			for _, id := range f.Names {
@@ -453,6 +479,7 @@ func (l *lowerer) findEscapes(file *ast.File) {
 			l.escaped[v] = true
 		}
 	}
+	called := map[*ast.SelectorExpr]bool{}
 	var visit func(n ast.Node, lits []*ast.FuncLit) bool
 	walk := func(n ast.Node, lits []*ast.FuncLit) {
 		ast.Inspect(n, func(n ast.Node) bool { return visit(n, lits) })
@@ -498,10 +525,24 @@ func (l *lowerer) findEscapes(file *ast.File) {
 			if r := syncRecv(n.Call); r != nil {
 				mark(r)
 			}
+		case *ast.SelectorExpr:
+			// A method of a sync object used as a value, such as wg.Done,
+			// needs the object's address.
+			if s := l.info.Selections[n]; s != nil && s.Kind() == types.MethodVal && !called[n] && isSyncType(methodOwner(s)) {
+				if _, isPtr := l.info.Types[n.X].Type.Underlying().(*types.Pointer); !isPtr {
+					mark(n.X)
+				}
+			}
 		case *ast.CallExpr:
 			sel, ok := n.Fun.(*ast.SelectorExpr)
 			if !ok {
 				return true
+			}
+			called[sel] = true
+			if s := l.info.Selections[sel]; s != nil && s.Kind() == types.MethodVal && sel.Sel.Name == "RLocker" && isSyncType(methodOwner(s)) {
+				if _, isPtr := l.info.Types[sel.X].Type.Underlying().(*types.Pointer); !isPtr {
+					mark(sel.X)
+				}
 			}
 			s := l.info.Selections[sel]
 			if s == nil || s.Kind() != types.MethodVal || isSyncType(methodOwner(s)) {
@@ -551,6 +592,27 @@ func methodOwner(s *types.Selection) types.Type {
 		}
 	}
 	return s.Recv()
+}
+
+// lockerCall lowers l.Lock() or l.Unlock() on a sync.Locker: whichever
+// lock the value holds.
+func (b *fb) lockerCall(sel *ast.SelectorExpr, e *ast.CallExpr) {
+	x := b.temp(nilIface())
+	b.emit(&Instr{Op: OpAssign, Dst: x, X: b.expr(sel.X)})
+	lock := &Loc{Kind: LPtr, Ptr: Field{Local{x}, "val"}}
+	read := map[string]string{"Lock": "RLock", "Unlock": "RUnlock"}[sel.Sel.Name]
+	var ends []int
+	branch := func(tag string, body func()) {
+		br := b.emit(&Instr{Op: OpIf, X: Bin{"==", Field{Local{x}, "type"}, Const{tag}}})
+		body()
+		ends = append(ends, b.emit(&Instr{Op: OpJump}))
+		b.fn.Instrs[br].Else = b.here()
+	}
+	branch("*sync.Mutex", func() { b.syncCall(lock, "Mutex", sel.Sel.Name, e) })
+	branch("*sync.RWMutex", func() { b.syncCall(lock, "RWMutex", sel.Sel.Name, e) })
+	branch("*sync.rlocker", func() { b.syncCall(lock, "RWMutex", read, e) })
+	b.invoke(Local{x}, b.typeOf(sel.X), sel.Sel.Name, nil, nil, e)
+	b.patch(ends, b.here())
 }
 
 // syncLoc is the location of the sync object a method call acts on.
@@ -638,8 +700,10 @@ func (l *lowerer) zero(at ast.Node, t types.Type) Value {
 		}
 	case "Cond":
 		if _, ptr := t.(*types.Pointer); !ptr {
-			return Rec{Keys: []string{"L", "waiters"}, Vals: []Value{Ptr{}, Seq{}}}
+			return Rec{Keys: []string{"L", "waiters"}, Vals: []Value{nilIface(), Seq{}}}
 		}
+	case "Locker":
+		return nilIface()
 	case "":
 	default:
 		l.fail(at, "the type sync.%s", syncName(t))
@@ -719,6 +783,7 @@ type fb struct {
 	// sliceParams are the parameters that are slices. Go shares a slice's
 	// elements with the caller; the model copies them.
 	sliceParams map[string]bool
+	atomic      bool           // the function runs as one step
 	labels      map[string]int // where each labelled statement starts
 	gotos       []pendingGoto
 }
@@ -756,6 +821,13 @@ func (b *fb) emit(in *Instr) int {
 		in.Else = -1
 	}
 	in.Checks, b.checks = b.checks, nil
+	in.Atomic = b.atomic
+	if in.Op == OpCall && in.Fn != "" && b.l.isAtomic(in.Fn) && len(in.Args) > 0 {
+		in.AtomicCall = true
+		if !b.l.onestep[in.Fn] {
+			in.Loc = &Loc{Kind: LPtr, Ptr: in.Args[0]}
+		}
+	}
 	b.fn.Instrs = append(b.fn.Instrs, in)
 	return len(b.fn.Instrs) - 1
 }
@@ -1517,6 +1589,9 @@ func (b *fb) composite(e *ast.CompositeLit) Expr {
 // pointers the element type may be left out ({X: 1} for &T{X: 1}); such an
 // element arrives here with a pointer type and is allocated.
 func (b *fb) compositeOf(e *ast.CompositeLit, t types.Type) Expr {
+	if _, isPtr := t.(*types.Pointer); !isPtr && syncName(t) != "" {
+		return Const{b.zero(e, t)} // sync.Mutex{} and friends
+	}
 	if p, ok := t.Underlying().(*types.Pointer); ok && e.Type == nil {
 		dst := b.temp(Ptr{})
 		b.emit(&Instr{Op: OpNew, Dst: dst, X: b.compositeOf(e, p.Elem())})
@@ -1598,8 +1673,16 @@ func pkgFunc(info *types.Info, call *ast.CallExpr) (pkg, name string) {
 // call lowers a call and returns its results as pure expressions.
 func (b *fb) call(e *ast.CallExpr, want int) []Expr {
 	info := b.l.info
+	if b.inv {
+		if r := b.ruleAtomicLoad(e); r != nil {
+			return []Expr{r}
+		}
+	}
 	if tv := info.Types[e.Fun]; tv.IsType() {
 		target := substType(tv.Type, b.env)
+		if b.isNil(e.Args[0]) {
+			return []Expr{Const{b.zero(e, target)}} // []T(nil), (*T)(nil)
+		}
 		from, to := b.typeOf(e.Args[0]).Underlying(), target.Underlying()
 		fb, ok1 := from.(*types.Basic)
 		tb, ok2 := to.(*types.Basic)
@@ -1667,6 +1750,13 @@ func (b *fb) call(e *ast.CallExpr, want int) []Expr {
 	if sel, ok := e.Fun.(*ast.SelectorExpr); ok {
 		if s := info.Selections[sel]; s != nil && s.Kind() == types.MethodVal {
 			if owner := methodOwner(s); isSyncType(owner) {
+				if syncName(owner) == "RWMutex" && sel.Sel.Name == "RLocker" {
+					return []Expr{MkRec{Keys: ifaceKeys, Vals: []Expr{Const{"*sync.rlocker"}, b.syncAddr(sel)}}}
+				}
+				if syncName(owner) == "Locker" {
+					b.lockerCall(sel, e)
+					return make([]Expr, want)
+				}
 				b.syncCall(b.syncLoc(sel), syncName(owner), sel.Sel.Name, e)
 				return make([]Expr, want)
 			}
@@ -1799,6 +1889,68 @@ func (b *fb) userCall(e *ast.CallExpr, fn *types.Func, recv Expr, want int) []Ex
 	return b.emitCall(name, args, want, e)
 }
 
+// ruleAtomicLoad lets a rule read an atomic: x.Load() on a sync/atomic
+// type, or atomic.LoadInt32(&x). In a rule these are plain reads.
+func (b *fb) ruleAtomicLoad(e *ast.CallExpr) Expr {
+	sel, ok := e.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return nil
+	}
+	if s := b.l.info.Selections[sel]; s != nil && s.Kind() == types.MethodVal && sel.Sel.Name == "Load" {
+		owner := methodOwner(s)
+		if p, isPtr := owner.(*types.Pointer); isPtr {
+			owner = p.Elem()
+		}
+		n, isNamed := owner.(*types.Named)
+		if !isNamed || n.Obj().Pkg() == nil || n.Obj().Pkg().Path() != "sync/atomic" {
+			return nil
+		}
+		field := n.Underlying().(*types.Struct).Field(0).Name()
+		base := b.base(sel.X)
+		return Read{&Loc{Kind: base.Kind, Name: base.Name, Ptr: base.Ptr, Path: append(append([]PathElem(nil), base.Path...), PathElem{Field: field})}}
+	}
+	if pkg, name := pkgFunc(b.l.info, e); pkg == "sync/atomic" && strings.HasPrefix(name, "Load") && len(e.Args) == 1 {
+		if u, isAddr := e.Args[0].(*ast.UnaryExpr); isAddr && u.Op == token.AND {
+			return Read{b.loc(u.X)}
+		}
+	}
+	return nil
+}
+
+// syncFuncValue is a method of a sync object used as a function value,
+// such as wg.Done: a small function that calls it on the object.
+func (b *fb) syncFuncValue(sel *ast.SelectorExpr) Expr {
+	s := b.l.info.Selections[sel]
+	switch sel.Sel.Name {
+	case "Done", "Wait", "Lock", "Unlock", "RLock", "RUnlock", "Signal", "Broadcast":
+	default:
+		b.l.fail(sel, "the method value %s on a sync type", sel.Sel.Name)
+	}
+	outer := b.fn.Name
+	if i := strings.Index(outer, "$"); i > 0 {
+		outer = outer[:i]
+	}
+	b.l.lits[outer]++
+	name := fmt.Sprintf("%s$%d", outer, b.l.lits[outer])
+	b.l.prog.Funcs[name] = nil
+	c := b.l.newFunc(name, b)
+	c.env = b.env
+	c.cur, c.src = b.cur, b.src
+	arg := b.syncAddr(sel)
+	if g, ok := arg.(Const); ok {
+		if ref, isGlobal := g.V.(globalRef); isGlobal {
+			c.syncCall(ref.loc, syncName(methodOwner(s)), sel.Sel.Name, nil)
+			c.finish(nil)
+			return MkRec{Keys: funcKeys, Vals: []Expr{Const{name}, MkSeq{}}}
+		}
+	}
+	p := c.declare("p", Ptr{})
+	c.fn.Params = []string{p}
+	c.syncCall(&Loc{Kind: LPtr, Ptr: Local{p}}, syncName(methodOwner(s)), sel.Sel.Name, nil)
+	c.finish(nil)
+	return MkRec{Keys: funcKeys, Vals: []Expr{Const{name}, MkSeq{[]Expr{arg}}}}
+}
+
 // inPlace lowers a call such as sort.Ints(x). A slice is a value here, so
 // the stand-in cannot change its argument; its inplaceX twin returns the
 // new slice and the call becomes x = inplaceX(x, ...).
@@ -1907,7 +2059,9 @@ func (b *fb) builtin(name string, e *ast.CallExpr) []Expr {
 	switch name {
 	case "len":
 		if _, isChan := b.typeOf(e.Args[0]).Underlying().(*types.Chan); isChan {
-			b.l.fail(e, "len of a channel")
+			dst := b.temp(0)
+			b.emit(&Instr{Op: OpChanLen, Dst: dst, X: b.expr(e.Args[0]), Fn: "len"})
+			return []Expr{Local{dst}}
 		}
 		if _, isMap := b.typeOf(e.Args[0]).Underlying().(*types.Map); isMap {
 			return []Expr{b.load(&Loc{Kind: LPtr, Ptr: b.expr(e.Args[0]), Map: true, Path: []PathElem{{Pseudo: "len"}}}, 0)}
@@ -1917,6 +2071,11 @@ func (b *fb) builtin(name string, e *ast.CallExpr) []Expr {
 		}
 		return []Expr{Len{b.expr(e.Args[0])}}
 	case "cap":
+		if _, isChan := b.typeOf(e.Args[0]).Underlying().(*types.Chan); isChan {
+			dst := b.temp(0)
+			b.emit(&Instr{Op: OpChanLen, Dst: dst, X: b.expr(e.Args[0]), Fn: "cap"})
+			return []Expr{Local{dst}}
+		}
 		if !isSlice(b.typeOf(e.Args[0])) {
 			b.l.fail(e, "cap of a %s", b.typeOf(e.Args[0]))
 		}
@@ -1999,6 +2158,23 @@ func (b *fb) library(pkg, name string, e *ast.CallExpr, want int) []Expr {
 	switch pkg + "." + name {
 	case "fmt.Println", "fmt.Printf", "fmt.Print", "log.Println", "log.Printf", "log.Print", "time.Sleep", "runtime.Gosched":
 		return make([]Expr, want) // no effect on the model
+	case "time.After", "time.newTimerChan", "time.newTickerChan":
+		// A channel that a receive can succeed on at any moment.
+		dst := b.temp(Chan{})
+		mode := "timer"
+		if name == "newTickerChan" {
+			mode = "ticker"
+		}
+		b.emit(&Instr{Op: OpMakeChan, Dst: dst, X: Const{1}, Fn: mode})
+		return []Expr{Local{dst}}
+	case "time.disarm", "time.arm":
+		dst := b.temp(false)
+		mode := ""
+		if name == "arm" {
+			mode = "timer"
+		}
+		b.emit(&Instr{Op: OpArm, Dst: dst, X: b.expr(e.Args[0]), Fn: mode})
+		return []Expr{Local{dst}}
 	case "math/rand.Intn", "math/rand/v2.IntN":
 		dst := b.temp(0)
 		n := b.expr(e.Args[0])
@@ -2016,8 +2192,13 @@ func (b *fb) library(pkg, name string, e *ast.CallExpr, want int) []Expr {
 	case "strconv.Itoa":
 		return []Expr{Sprintf{Format: "%d", Args: []Expr{b.expr(e.Args[0])}, Kinds: []byte{'i'}}}
 	case "sync.NewCond":
+		arg := b.typeOf(e.Args[0])
+		if !types.IsInterface(arg) && b.l.tag(arg) != "*sync.Mutex" && b.l.tag(arg) != "*sync.RWMutex" {
+			b.l.fail(e, "sync.NewCond with a Locker of type %s (a *sync.Mutex, a *sync.RWMutex or an RLocker is understood)", b.l.tag(arg))
+		}
+		locker := b.exprTo(e.Args[0], b.l.info.Uses[e.Fun.(*ast.SelectorExpr).Sel].Type().(*types.Signature).Params().At(0).Type())
 		dst := b.temp(Ptr{})
-		b.emit(&Instr{Op: OpNew, Dst: dst, X: MkRec{Keys: []string{"L", "waiters"}, Vals: []Expr{b.expr(e.Args[0]), Const{Seq{}}}}})
+		b.emit(&Instr{Op: OpNew, Dst: dst, X: MkRec{Keys: []string{"L", "waiters"}, Vals: []Expr{locker, Const{Seq{}}}}})
 		return []Expr{Local{dst}}
 	}
 	b.l.fail(e, "the call to %s.%s", pkg, name)

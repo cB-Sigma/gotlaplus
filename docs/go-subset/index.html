@@ -140,20 +140,24 @@
 <td>Any ready case can be taken.</td>
 </tr>
 <tr>
-<td><code>&lt;-time.After(d)</code> as a <code>select</code> case, <code>time.NewTimer</code>, <code>time.AfterFunc</code>, <code>time.NewTicker</code>, <code>time.Tick</code></td>
+<td><code>time.After</code>, <code>time.NewTimer</code>, <code>time.AfterFunc</code>, <code>time.NewTicker</code>, <code>time.Tick</code>, <code>Stop</code>, <code>Reset</code></td>
 <td>A timeout, timer or ticker can fire at any moment.</td>
 </tr>
 <tr>
-<td><code>sync.Mutex</code>, <code>sync.RWMutex</code></td>
+<td><code>sync.Mutex</code>, <code>sync.RWMutex</code>, <code>RLocker</code>, <code>sync.Locker</code></td>
 <td>A waiting writer blocks new readers, as in Go.</td>
 </tr>
 <tr>
 <td><code>sync.WaitGroup</code>, <code>sync.Once</code>, <code>sync.Cond</code></td>
-<td><code>Signal</code> wakes any one waiter. A negative counter is a panic.</td>
+<td><code>Signal</code> wakes any one waiter. A negative counter is a panic. An <code>Add</code> that starts from zero while another goroutine is in <code>Wait</code> is reported as a data race, as Go's race detector does.</td>
 </tr>
 <tr>
 <td><code>sync/atomic</code></td>
-<td>The functions on <code>int32</code> and <code>int64</code>, and <code>atomic.Int32</code>, <code>Int64</code>, <code>Bool</code> and <code>Value</code>.</td>
+<td>The functions on <code>int32</code>, <code>int64</code>, <code>uint32</code> and <code>uint64</code>, and <code>atomic.Int32</code>, <code>Int64</code>, <code>Uint32</code>, <code>Uint64</code>, <code>Bool</code>, <code>Value</code> and <code>Pointer[T]</code>. Each operation is one step.</td>
+</tr>
+<tr>
+<td><code>len(ch)</code>, <code>cap(ch)</code></td>
+<td>The number of values waiting in a channel, and its size.</td>
 </tr>
 <tr>
 <td><code>context</code></td>
@@ -165,7 +169,7 @@
 </tr>
 <tr>
 <td><code>fmt.Sprintf</code>, <code>fmt.Errorf</code></td>
-<td>The verbs <code>%d %s %v %t %q %w</code> on integers, strings, booleans and errors.</td>
+<td>The verbs <code>%d %s %v %t %q %w</code> on integers, strings, booleans, errors and types with a <code>String</code> method.</td>
 </tr>
 <tr>
 <td><code>strings</code></td>
@@ -224,10 +228,10 @@
 <p>TLA+ has only integers, so a <code>float64</code> is an exact fraction kept in lowest terms. Arithmetic and comparisons are exact: <code>0.1 + 0.2 == 0.3</code> is true here and false on real hardware. There is no rounding, no infinity and no NaN, and dividing by zero is reported as a panic. A check that depends on rounding error will not see it.</p>
 <h2 id="what-is-modelled-differently-from-go">What is modelled differently from Go</h2>
 <ul>
-<li><strong>Time.</strong> There is no clock. A timeout or a deadline can fire at any moment and a sleep takes no time.</li>
+<li><strong>Time.</strong> There is no clock. A timeout or a deadline can fire at any moment and a sleep takes no time. Durations keep their order but not their size: each unit is ten of the one below, so <code>time.Second</code> is 10 milliseconds, because TLC's integers are 32 bits wide.</li>
+<li><strong>Unsigned integers.</strong> They do not wrap around.</li>
 <li><strong>Program exit.</strong> Goroutines keep running after <code>main</code> returns, so that one stuck for ever can be reported as a leak.</li>
 <li><strong><code>recover</code>.</strong> It stops a panic when called from any function a deferred call runs, not only from the deferred function itself.</li>
-<li><strong><code>sync/atomic</code>.</strong> Each operation is a short critical section, which gives the same results as the real lock-free one and more steps.</li>
 <li><strong>Slice growth.</strong> When <code>append</code> runs out of room the new array has twice the capacity. Go's growth depends on the element size, so code that relies on the exact capacity after an append can behave differently.</li>
 <li><strong>Garbage.</strong> Arrays and other heap objects are never freed. A package checked by calling its functions for ever can therefore keep reaching new states; limit it with <code>-calls</code>.</li>
 <li><strong>Weak memory.</strong> Every read sees the latest write.</li>

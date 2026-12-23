@@ -9,7 +9,7 @@
 // Wait had returned, so a worker was started on a stopper that had already
 // finished waiting for its workers.
 //
-// want: invariant: StopWaitsForWorkers is false
+// want: data race on a WaitGroup
 package main
 
 import "sync"

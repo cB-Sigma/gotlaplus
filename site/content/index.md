@@ -23,7 +23,7 @@ Plain Go programs in [`examples/check`](https://github.com/cB-Sigma/gotlaplus/tr
 | [With a coding agent](agents/) | The prompt and what to ask for |
 | [What a pass means](limits/) | What is checked and what isn't |
 | [The Go library](getting-started/) | Writing a model by hand as a Go test |
-| [Real bugs](bugs/) | <!--bugs:count--> known bugs reproduced with the library |
+| [Real bugs](bugs/) | <!--bugs:count--> known bugs, each reported before its fix and passed after |
 
 ## About
 

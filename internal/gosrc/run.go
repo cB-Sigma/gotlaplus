@@ -163,6 +163,9 @@ func (r *Report) Summary() string {
 		fmt.Fprintf(&b, "TLC checked all %d states and found no violation. The built-in search agrees.\n", r.TLC.States)
 	case r.TLC != nil:
 		what := "a deadlock"
+		if r.Violation != nil && r.Violation.Kind == Leak {
+			what = "the leak (a deadlock in the TLA+ model)"
+		}
 		if r.TLC.Verdict == "invariant" {
 			what = "a violation of " + strings.TrimPrefix(r.TLC.Invariant, "Inv_")
 		}
