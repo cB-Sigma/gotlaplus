@@ -47,6 +47,19 @@ type lowerer struct {
 	// hasRecover says some function calls recover, so panics unwind.
 	hasRecover bool
 	instances  map[string]*instance
+	// dispatchers are the interface-method dispatch functions to build, and
+	// boxed the instantiated generic types that have been put in an
+	// interface.
+	dispatchers []*dispatch
+	boxed       []types.Type
+}
+
+type dispatch struct {
+	name   string
+	iface  types.Type
+	method string
+	at     ast.Node
+	built  int // 1 + the number of boxed types it was built with; 0 if never
 }
 
 // Translate reads the Go files and lowers the package to a Program.
@@ -112,6 +125,20 @@ func (l *lowerer) note(text string) {
 		}
 	}
 	l.prog.Notes = append(l.prog.Notes, text)
+}
+
+// isTimeAfter reports whether call is time.After(...), from outside or
+// inside the time stand-in.
+func (b *fb) isTimeAfter(call *ast.CallExpr) bool {
+	if pkg, name := pkgFunc(b.l.info, call); pkg == "time" && name == "After" {
+		return true
+	}
+	if id, ok := call.Fun.(*ast.Ident); ok {
+		if fn, ok := b.l.info.Uses[id].(*types.Func); ok && fn.Pkg() != nil && fn.Pkg().Path() == "time" && fn.Name() == "After" {
+			return true
+		}
+	}
+	return false
 }
 
 // qualified is a package-level name as the program knows it: bare in the
@@ -250,10 +277,34 @@ func (l *lowerer) run() {
 			l.prog.Labels[in.Label] = in
 		}
 	}
-	for len(l.pending) > 0 {
-		name := l.pending[0]
-		l.pending = l.pending[1:]
-		l.lowerDecl(name)
+	// Functions are translated as they are needed. The functions that pick
+	// an interface method's implementation come last, when every type that
+	// can be in an interface is known; building them can need more
+	// functions, so repeat until nothing changes.
+	for {
+		for len(l.pending) > 0 {
+			name := l.pending[0]
+			l.pending = l.pending[1:]
+			l.lowerDecl(name)
+		}
+		before := len(l.boxed)
+		for _, d := range l.dispatchers {
+			if d.built != len(l.boxed)+1 {
+				l.buildDispatcher(d)
+				d.built = len(l.boxed) + 1
+			}
+		}
+		if len(l.pending) == 0 && len(l.boxed) == before {
+			allBuilt := true
+			for _, d := range l.dispatchers {
+				if d.built != len(l.boxed)+1 {
+					allBuilt = false
+				}
+			}
+			if allBuilt {
+				break
+			}
+		}
 	}
 }
 
@@ -546,11 +597,13 @@ func syncName(t types.Type) string {
 }
 
 // plainKey reports whether a type can be a map key in the translation:
-// integers, strings, booleans, and structs and arrays built from them.
+// anything comparable that TLC can use as an argument of a function.
 func plainKey(t types.Type) bool {
 	switch u := t.Underlying().(type) {
 	case *types.Basic:
-		return u.Info()&(types.IsInteger|types.IsString|types.IsBoolean) != 0
+		return u.Info()&(types.IsInteger|types.IsString|types.IsBoolean|types.IsFloat) != 0
+	case *types.Pointer, *types.Chan, *types.Interface:
+		return true
 	case *types.Array:
 		return plainKey(u.Elem())
 	case *types.Struct:
@@ -631,7 +684,7 @@ func (l *lowerer) zero(at ast.Node, t types.Type) Value {
 		return nilFunc()
 	case *types.Map:
 		if !plainKey(u.Key()) {
-			l.fail(at, "a map with keys of type %s (keys must be integers, strings, booleans, or structs and arrays of those)", types.TypeString(u.Key(), types.RelativeTo(l.pkg)))
+			l.fail(at, "a map with keys of type %s", types.TypeString(u.Key(), types.RelativeTo(l.pkg)))
 		}
 		l.zero(at, u.Elem())
 		return Ptr{} // a map variable refers to a heap object; nil until made
@@ -666,6 +719,14 @@ type fb struct {
 	// sliceParams are the parameters that are slices. Go shares a slice's
 	// elements with the caller; the model copies them.
 	sliceParams map[string]bool
+	labels      map[string]int // where each labelled statement starts
+	gotos       []pendingGoto
+}
+
+type pendingGoto struct {
+	at    int
+	label string
+	node  ast.Node
 }
 
 func (l *lowerer) newFunc(name string, outer *fb) *fb {
@@ -809,6 +870,13 @@ func (b *fb) finish(body *ast.BlockStmt) {
 		b.src = "}"
 	}
 	b.emit(&Instr{Op: OpRet, Desc: "return"})
+	for _, g := range b.gotos {
+		target, ok := b.labels[g.label]
+		if !ok {
+			b.l.fail(g.node, "goto %s", g.label)
+		}
+		b.fn.Instrs[g.at].Next = target
+	}
 	if len(b.named) > 0 {
 		// Named results are read after the deferred calls, which may have
 		// changed them.
@@ -1036,7 +1104,7 @@ func (b *fb) loc(e ast.Expr) *Loc {
 			return b.elemLoc(b.held(b.expr(e.X)), b.expr(e.Index))
 		case *types.Map:
 			m := b.expr(e.X)
-			return &Loc{Kind: LPtr, Ptr: m, Map: true, Path: []PathElem{{Key: b.expr(e.Index), Zero: b.zero(e, u.Elem())}}}
+			return &Loc{Kind: LPtr, Ptr: m, Map: true, Path: []PathElem{{Key: b.exprTo(e.Index, u.Key()), Zero: b.zero(e, u.Elem())}}}
 		default:
 			b.l.fail(e, "indexing a %s", b.typeOf(e.X))
 		}
@@ -1479,7 +1547,7 @@ func (b *fb) compositeOf(e *ast.CompositeLit, t types.Type) Expr {
 		var keys, vals []Expr
 		for _, el := range e.Elts {
 			kv := el.(*ast.KeyValueExpr)
-			keys, vals = append(keys, b.expr(kv.Key)), append(vals, b.exprTo(kv.Value, u.Elem()))
+			keys, vals = append(keys, b.exprTo(kv.Key, u.Key())), append(vals, b.exprTo(kv.Value, u.Elem()))
 		}
 		dst := b.temp(Ptr{})
 		b.emit(&Instr{Op: OpNew, Dst: dst, X: MkMap{keys, vals}})
@@ -1713,6 +1781,8 @@ func (b *fb) userCall(e *ast.CallExpr, fn *types.Func, recv Expr, want int) []Ex
 		return b.library(fn.Pkg().Path(), fn.Name(), e, want)
 	case "in place":
 		return b.inPlace(e, fn, want)
+	case "generic":
+		return b.genericTwin(e, fn, want)
 	}
 	name = b.instantiate(fn, e)
 	b.l.need(name)
@@ -1752,6 +1822,57 @@ func (b *fb) inPlace(e *ast.CallExpr, fn *types.Func, want int) []Expr {
 	b.emit(&Instr{Op: OpResults, Rets: []string{out}})
 	b.store(target, Local{out})
 	return make([]Expr, want)
+}
+
+// genericTwin lowers a call such as sort.Slice(x, less), whose real
+// version works on any slice through reflection. The stand-in has a generic
+// twin, genericSlice[S ~[]E, E any], which is called with the static type
+// of the first argument.
+func (b *fb) genericTwin(e *ast.CallExpr, fn *types.Func, want int) []Expr {
+	helper, ok := fn.Pkg().Scope().Lookup("generic" + fn.Name()).(*types.Func)
+	st, isSl := b.typeOf(e.Args[0]).Underlying().(*types.Slice)
+	if !ok || !isSl {
+		b.l.fail(e, "the call to %s with an argument that is not a slice", b.l.funcName(fn))
+	}
+	params := helper.Type().(*types.Signature).TypeParams()
+	env := map[*types.TypeParam]types.Type{params.At(0): b.typeOf(e.Args[0]), params.At(1): st.Elem()}
+	name := b.l.funcName(helper) + "[" + b.l.tag(b.typeOf(e.Args[0])) + "]"
+	b.l.instances[name] = &instance{decl: b.l.funcName(helper), env: env}
+	b.l.need(name)
+	sig := substType(helper.Type(), env).(*types.Signature)
+	return b.emitCall(name, b.callArgs(e, sig), want, e)
+}
+
+// errorsAs lowers errors.As(err, &target): walk err and what it wraps
+// until one of them is a value of target's type, and store it there.
+func (b *fb) errorsAs(e *ast.CallExpr) Expr {
+	ptr, ok := b.typeOf(e.Args[1]).Underlying().(*types.Pointer)
+	if !ok {
+		b.l.fail(e, "errors.As with a target that is not a pointer")
+	}
+	if _, have := b.l.decls["errors.Unwrap"]; !have {
+		b.l.fail(e, "errors.As")
+	}
+	b.l.need("errors.Unwrap")
+	cur := b.temp(nilIface())
+	b.emit(&Instr{Op: OpAssign, Dst: cur, X: b.exprTo(e.Args[0], errorType)})
+	target := b.temp(Ptr{})
+	b.emit(&Instr{Op: OpAssign, Dst: target, X: b.expr(e.Args[1])})
+	found := b.temp(false)
+	head := b.here()
+	more := b.emit(&Instr{Op: OpIf, X: Bin{"!=", Field{Local{cur}, "type"}, Const{""}}})
+	match := b.emit(&Instr{Op: OpIf, X: b.typeTest(Local{cur}, ptr.Elem())})
+	b.emit(&Instr{Op: OpStore, Loc: &Loc{Kind: LPtr, Ptr: Local{target}}, X: b.asserted(Local{cur}, ptr.Elem())})
+	b.emit(&Instr{Op: OpAssign, Dst: found, X: Const{true}})
+	done := b.emit(&Instr{Op: OpJump})
+	b.fn.Instrs[match].Else = b.here()
+	b.emit(&Instr{Op: OpCall, Fn: "errors.Unwrap", Args: []Expr{Local{cur}}})
+	b.emit(&Instr{Op: OpResults, Rets: []string{cur}})
+	j := b.emit(&Instr{Op: OpJump})
+	b.fn.Instrs[j].Next = head
+	b.fn.Instrs[more].Else = b.here()
+	b.fn.Instrs[done].Next = b.here()
+	return Local{found}
 }
 
 // pure copies an expression into a temporary when later instructions could
@@ -1853,7 +1974,7 @@ func (b *fb) builtin(name string, e *ast.CallExpr) []Expr {
 	case "delete":
 		u := b.typeOf(e.Args[0]).Underlying().(*types.Map)
 		m := b.expr(e.Args[0])
-		b.emit(&Instr{Op: OpDelete, Loc: &Loc{Kind: LPtr, Ptr: m, Map: true, Path: []PathElem{{Key: b.expr(e.Args[1]), Zero: b.zero(e, u.Elem())}}}})
+		b.emit(&Instr{Op: OpDelete, Loc: &Loc{Kind: LPtr, Ptr: m, Map: true, Path: []PathElem{{Key: b.exprTo(e.Args[1], u.Key()), Zero: b.zero(e, u.Elem())}}}})
 		return []Expr{nil}
 	case "print", "println":
 		return []Expr{nil}
@@ -1886,6 +2007,10 @@ func (b *fb) library(pkg, name string, e *ast.CallExpr, want int) []Expr {
 		return []Expr{Local{dst}}
 	case "fmt.Errorf":
 		return []Expr{b.errorf(e)}
+	case "errors.As":
+		return []Expr{b.errorsAs(e)}
+	case "time.Now", "time.Since", "time.Until":
+		b.l.fail(e, "the call to %s.%s: the real clock is outside what TLC can check", pkg, name)
 	case "fmt.Sprintf":
 		return []Expr{b.sprintf(e.Args[0], e.Args[1:], false)}
 	case "strconv.Itoa":
@@ -2243,13 +2368,22 @@ func (b *fb) stmt(s ast.Stmt) {
 	case *ast.SelectStmt:
 		b.selectStmt(s)
 	case *ast.LabeledStmt:
+		if b.labels == nil {
+			b.labels = map[string]int{}
+		}
+		b.labels[s.Label.Name] = b.here()
 		switch inner := s.Stmt.(type) {
 		case *ast.ForStmt:
 			b.forStmt(inner, s.Label.Name)
 		case *ast.RangeStmt:
 			b.rangeStmt(inner, s.Label.Name)
 		default:
-			b.l.fail(s, "a label on this statement")
+			if b.labels == nil {
+				b.labels = map[string]int{}
+			}
+			b.labels[s.Label.Name] = b.here()
+			b.stmt(s.Stmt)
+			return
 		}
 	case *ast.BranchStmt:
 		b.branch(s)
@@ -2259,8 +2393,12 @@ func (b *fb) stmt(s ast.Stmt) {
 }
 
 func (b *fb) branch(s *ast.BranchStmt) {
+	if s.Tok == token.GOTO {
+		b.gotos = append(b.gotos, pendingGoto{b.emit(&Instr{Op: OpJump}), s.Label.Name, s})
+		return
+	}
 	if s.Tok != token.BREAK && s.Tok != token.CONTINUE {
-		b.l.fail(s, "%s", s.Tok)
+		b.l.fail(s, "%s here", s.Tok)
 	}
 	for i := len(b.loops) - 1; i >= 0; i-- {
 		lp := b.loops[i]
@@ -2592,12 +2730,17 @@ func (b *fb) switchStmt(s *ast.SwitchStmt) {
 	}
 	lp := &loop{isSwitch: true}
 	b.loops = append(b.loops, lp)
-	var deflt *ast.CaseClause
+	// Conditions are tested in order; the bodies follow, so that a
+	// fallthrough can jump from one body into the next.
 	var ends []int
-	for _, c := range s.Body.List {
+	var tests []int // per clause, the branch taken when its condition holds
+	clauses := s.Body.List
+	deflt := -1
+	for i, c := range clauses {
 		cc := c.(*ast.CaseClause)
 		if cc.List == nil {
-			deflt = cc
+			deflt = i
+			tests = append(tests, -1)
 			continue
 		}
 		b.pos(cc)
@@ -2605,7 +2748,7 @@ func (b *fb) switchStmt(s *ast.SwitchStmt) {
 		for _, e := range cc.List {
 			var one Expr = b.expr(e)
 			if tag != nil {
-				one = Bin{"==", tag, one}
+				one = Bin{"==", tag, b.conv(one, b.typeOf(e), b.typeOf(s.Tag))}
 			}
 			if cond == nil {
 				cond = one
@@ -2613,20 +2756,45 @@ func (b *fb) switchStmt(s *ast.SwitchStmt) {
 				cond = Bin{"||", cond, one}
 			}
 		}
-		br := b.emit(&Instr{Op: OpIf, X: cond})
+		// Taken: jump to the body (patched below). Not taken: next test.
+		br := b.emit(&Instr{Op: OpIf, X: Un{"!", cond}})
+		tests = append(tests, b.emit(&Instr{Op: OpJump}))
+		b.fn.Instrs[br].Next = b.here()
+		b.fn.Instrs[br].Else = tests[len(tests)-1]
+	}
+	none := b.emit(&Instr{Op: OpJump}) // no case matched
+	starts := make([]int, len(clauses))
+	var falls []int // jumps into the following body
+	for i, c := range clauses {
+		cc := c.(*ast.CaseClause)
+		starts[i] = b.here()
+		for _, j := range falls {
+			b.fn.Instrs[j].Next = starts[i]
+		}
+		falls = nil
+		b.pos(cc)
+		fell := false
 		for _, st := range cc.Body {
 			if bs, ok := st.(*ast.BranchStmt); ok && bs.Tok == token.FALLTHROUGH {
-				b.l.fail(bs, "fallthrough")
+				falls = append(falls, b.emit(&Instr{Op: OpJump}))
+				fell = true
+				continue
 			}
 			b.stmt(st)
 		}
-		ends = append(ends, b.emit(&Instr{Op: OpJump}))
-		b.fn.Instrs[br].Else = b.here()
-	}
-	if deflt != nil {
-		for _, st := range deflt.Body {
-			b.stmt(st)
+		if !fell {
+			ends = append(ends, b.emit(&Instr{Op: OpJump}))
 		}
+	}
+	for i, t := range tests {
+		if t >= 0 {
+			b.fn.Instrs[t].Next = starts[i]
+		}
+	}
+	if deflt >= 0 {
+		b.fn.Instrs[none].Next = starts[deflt]
+	} else {
+		b.fn.Instrs[none].Next = b.here()
 	}
 	b.patch(ends, b.here())
 	b.patch(lp.brk, b.here())
@@ -2669,7 +2837,7 @@ func (b *fb) selectStmt(s *ast.SelectStmt) {
 		}
 		if u != nil {
 			if call, ok := u.X.(*ast.CallExpr); ok {
-				if pkg, name := pkgFunc(b.l.info, call); pkg == "time" && name == "After" {
+				if b.isTimeAfter(call) {
 					p.c = SelCase{Timeout: true}
 					cases = append(cases, p)
 					continue

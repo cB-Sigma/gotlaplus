@@ -139,7 +139,7 @@ func (b *fb) instantiate(fn *types.Func, call *ast.CallExpr) string {
 		}
 		named, ok := recv.(*types.Named)
 		if !ok || named.TypeArgs().Len() != params.Len() {
-			b.l.fail(call, "this call of the generic method %s", name)
+			panic(&Unsupported{Pos: b.cur, What: "this call of the generic method " + name})
 		}
 		for i := 0; i < named.TypeArgs().Len(); i++ {
 			args = append(args, named.TypeArgs().At(i))
@@ -151,7 +151,7 @@ func (b *fb) instantiate(fn *types.Func, call *ast.CallExpr) string {
 	tags := make([]string, len(args))
 	for i, a := range args {
 		if _, open := a.(*types.TypeParam); open {
-			b.l.fail(call, "this use of the generic function %s", name)
+			panic(&Unsupported{Pos: b.cur, What: "this use of the generic function " + name})
 		}
 		env[params.At(i)] = a
 		tags[i] = b.l.tag(a)
@@ -194,8 +194,18 @@ func (b *fb) conv(x Expr, from, to types.Type) Expr {
 	if p, ok := named.(*types.Pointer); ok {
 		named = p.Elem()
 	}
-	if n, ok := named.(*types.Named); ok && n.TypeArgs().Len() > 0 && to.Underlying().(*types.Interface).NumMethods() > 0 {
-		panic(&Unsupported{Pos: b.cur, What: "a value of the generic type " + b.l.tag(from) + " stored in an interface with methods"})
+	if n, ok := named.(*types.Named); ok && n.TypeArgs().Len() > 0 {
+		// Remember the type, so that method calls through the interface
+		// know it can be there.
+		seen := false
+		for _, t := range b.l.boxed {
+			if types.Identical(t, n) {
+				seen = true
+			}
+		}
+		if !seen {
+			b.l.boxed = append(b.l.boxed, n)
+		}
 	}
 	return MkRec{Keys: ifaceKeys, Vals: []Expr{Const{b.l.tag(from)}, x}}
 }
@@ -253,7 +263,11 @@ func (l *lowerer) implementers(iface types.Type) []types.Type {
 		return nil
 	}
 	var out []types.Type
-	for _, n := range l.namedTypes() {
+	candidates := append([]*types.Named(nil), l.namedTypes()...)
+	for _, t := range l.boxed {
+		candidates = append(candidates, t.(*types.Named))
+	}
+	for _, n := range candidates {
 		if _, isIface := n.Underlying().(*types.Interface); isIface {
 			continue
 		}
@@ -324,13 +338,25 @@ func (b *fb) invoke(x Expr, iface types.Type, method string, args []Expr, rets [
 	}
 }
 
-// dispatcher returns the function that calls method on whatever an iface
-// value holds, creating it on first use.
+// dispatcher returns the name of the function that calls method on
+// whatever an iface value holds. The function is built at the end, when
+// every type that can be in an interface is known.
 func (l *lowerer) dispatcher(iface types.Type, method string, at ast.Node) string {
 	name := "iface$" + l.tag(iface) + "$" + method
-	if _, done := l.prog.Funcs[name]; done {
-		return name
+	for _, d := range l.dispatchers {
+		if d.name == name {
+			return name
+		}
 	}
+	l.dispatchers = append(l.dispatchers, &dispatch{name: name, iface: iface, method: method, at: at})
+	if _, known := l.prog.Funcs[name]; !known {
+		l.prog.Funcs[name] = nil
+	}
+	return name
+}
+
+func (l *lowerer) buildDispatcher(spec *dispatch) {
+	name, iface, method, at := spec.name, spec.iface, spec.method, spec.at
 	it := iface.Underlying().(*types.Interface)
 	var sig *types.Signature
 	for i := 0; i < it.NumMethods(); i++ {
@@ -341,7 +367,6 @@ func (l *lowerer) dispatcher(iface types.Type, method string, at ast.Node) strin
 	if sig == nil {
 		l.fail(at, "the method %s", method)
 	}
-	l.prog.Funcs[name] = nil
 	d := l.newFunc(name, nil)
 	d.pos(at)
 	x := d.declare("x", nilIface())
@@ -387,6 +412,7 @@ func (l *lowerer) dispatcher(iface types.Type, method string, at ast.Node) strin
 			if _, have := l.decls[callee]; !have {
 				l.fail(at, "the call to %s", callee)
 			}
+			callee = d.instantiate(fn, nil)
 			l.need(callee)
 		}
 		d.emit(&Instr{Op: OpCall, Fn: callee, Args: append([]Expr{recv}, args...)})
@@ -398,7 +424,6 @@ func (l *lowerer) dispatcher(iface types.Type, method string, at ast.Node) strin
 	}
 	d.emit(&Instr{Op: OpPanic, X: Const{Rec{Keys: ifaceKeys, Vals: []Value{"string", strSeq("method call on an interface holding a type gotlaplus did not expect")}}}})
 	d.finish(nil)
-	return name
 }
 
 // errorText is err.Error() as a string, or "<nil>".

@@ -72,7 +72,20 @@ func IsSorted(data Interface) bool {
 	return true
 }
 
-// Slice and SliceStable swap elements of a slice of any type through
-// reflection, which gotlaplus does not translate. Use slices.SortFunc.
-func Slice(x any, less func(i, j int) bool)       { panic("gotlaplus: not supported") }
-func SliceStable(x any, less func(i, j int) bool) { panic("gotlaplus: not supported") }
+// Slice and SliceStable work on a slice of any type. The real ones swap
+// elements through reflection; here a call is translated to genericSlice
+// with the type of the slice that is passed.
+func Slice(x any, less func(i, j int) bool)       { panic("gotlaplus: generic") }
+func SliceStable(x any, less func(i, j int) bool) { panic("gotlaplus: generic") }
+
+func genericSlice[S ~[]E, E any](x S, less func(i, j int) bool) {
+	for i := 1; i < len(x); i++ {
+		for j := i; j > 0 && less(j, j-1); j-- {
+			x[j], x[j-1] = x[j-1], x[j]
+		}
+	}
+}
+
+func genericSliceStable[S ~[]E, E any](x S, less func(i, j int) bool) {
+	genericSlice(x, less)
+}

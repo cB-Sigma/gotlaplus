@@ -37,6 +37,8 @@ func Is(err, target error) bool {
 	return false
 }
 
-func As(err error, target any) bool { panic("gotlaplus: not supported") }
+// As is translated where it is called, because it depends on the type of
+// target.
+func As(err error, target any) bool { panic("gotlaplus: intrinsic") }
 
 func Join(errs ...error) error { panic("gotlaplus: not supported") }

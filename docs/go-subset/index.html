@@ -97,7 +97,7 @@
 </tr>
 <tr>
 <td>Maps</td>
-<td>References, as in Go. Keys can be integers, strings, booleans, and structs and arrays of those. Writing to a nil map is a panic. <code>range</code> tries every order of the keys present when the loop starts.</td>
+<td>References, as in Go. Keys can be of any comparable type. Writing to a nil map is a panic. <code>range</code> tries every order of the keys present when the loop starts.</td>
 </tr>
 <tr>
 <td>Pointers, <code>&amp;x</code>, <code>new</code>, <code>&amp;T{...}</code></td>
@@ -140,8 +140,8 @@
 <td>Any ready case can be taken.</td>
 </tr>
 <tr>
-<td><code>&lt;-time.After(d)</code> as a <code>select</code> case</td>
-<td>A timeout that can fire at any moment.</td>
+<td><code>&lt;-time.After(d)</code> as a <code>select</code> case, <code>time.NewTimer</code>, <code>time.AfterFunc</code>, <code>time.NewTicker</code>, <code>time.Tick</code></td>
+<td>A timeout, timer or ticker can fire at any moment.</td>
 </tr>
 <tr>
 <td><code>sync.Mutex</code>, <code>sync.RWMutex</code></td>
@@ -161,7 +161,7 @@
 </tr>
 <tr>
 <td><code>errors</code></td>
-<td><code>New</code>, <code>Is</code>, <code>Unwrap</code>. Errors compare by identity, as in Go.</td>
+<td><code>New</code>, <code>Is</code>, <code>As</code>, <code>Unwrap</code>. Errors compare by identity, as in Go.</td>
 </tr>
 <tr>
 <td><code>fmt.Sprintf</code>, <code>fmt.Errorf</code></td>
@@ -176,11 +176,15 @@
 <td><code>Itoa</code>, <code>Atoi</code>, <code>FormatBool</code>, <code>ParseBool</code>, <code>Quote</code>. A parse error is <code>strconv.ErrSyntax</code>.</td>
 </tr>
 <tr>
-<td><code>sort</code>, <code>slices</code></td>
-<td><code>sort.Ints</code>, <code>sort.Strings</code>, <code>sort.Sort</code>, <code>sort.Stable</code>, <code>slices.Sort</code>, <code>SortFunc</code>, <code>Reverse</code>, <code>Contains</code>, <code>Index</code>, <code>Equal</code>, <code>Max</code>, <code>Min</code>, <code>IsSorted</code>.</td>
+<td><code>bytes</code></td>
+<td><code>Equal</code>, <code>Index</code>, <code>Contains</code>, <code>HasPrefix</code>, <code>HasSuffix</code>, <code>TrimSpace</code>, <code>ToUpper</code>, <code>ToLower</code>, <code>Join</code>, <code>Buffer</code>.</td>
 </tr>
 <tr>
-<td><code>if</code>, <code>for</code>, <code>range</code>, <code>switch</code>, labelled <code>break</code> and <code>continue</code></td>
+<td><code>sort</code>, <code>slices</code></td>
+<td><code>sort.Ints</code>, <code>sort.Strings</code>, <code>sort.Sort</code>, <code>sort.Stable</code>, <code>sort.Slice</code>, <code>slices.Sort</code>, <code>SortFunc</code>, <code>Reverse</code>, <code>Contains</code>, <code>Index</code>, <code>Equal</code>, <code>Max</code>, <code>Min</code>, <code>IsSorted</code>.</td>
+</tr>
+<tr>
+<td><code>if</code>, <code>for</code>, <code>range</code>, <code>switch</code> with <code>fallthrough</code>, labels, <code>break</code>, <code>continue</code>, <code>goto</code></td>
 <td>As in Go.</td>
 </tr>
 <tr>
@@ -200,19 +204,16 @@
 <h2 id="cannot-be-translated">Cannot be translated</h2>
 <ul>
 <li><strong>The outside world</strong>: the network, files, databases, the operating system, the real clock. TLC checks a program by revisiting its states, and a real request cannot be taken back. Replace the call with a small function that can succeed or fail, for example with <code>rand.Intn(2)</code>.</li>
-<li><strong>cgo, <code>unsafe</code>, reflection and assembly.</strong></li>
+<li><strong>cgo, <code>unsafe</code>, reflection and assembly.</strong> <code>sort.Slice</code> is the one exception: it is translated without reflection.</li>
 <li><strong>Floating point as the hardware does it</strong>, and the <code>math</code> package.</li>
 <li><strong>Integer overflow.</strong> TLC also stops if a number outgrows 32 bits.</li>
 </ul>
 <h2 id="not-translated-yet">Not translated yet</h2>
 <ul>
-<li>The rest of the standard library: <code>bytes</code>, <code>time</code> beyond timeouts, <code>sort.Slice</code> (use <code>slices.SortFunc</code>), and so on.</li>
-<li><code>errors.As</code> and <code>errors.Join</code>.</li>
-<li><code>goto</code>, <code>fallthrough</code>, and labels on statements other than loops.</li>
-<li>Map keys that hold pointers or interfaces.</li>
-<li>A value of a generic type stored in an interface that has methods.</li>
+<li>The rest of the standard library. gotlaplus has its own versions of <code>bytes</code>, <code>context</code>, <code>errors</code>, <code>slices</code>, <code>sort</code>, <code>strconv</code>, <code>strings</code>, <code>sync/atomic</code> and <code>time</code>, each covering the functions listed above. A call to anything else is refused, and a name one of these packages lacks shows up as &quot;undefined&quot;.</li>
+<li><code>errors.Join</code>, and <code>time.Now</code>, <code>time.Since</code> and the methods of <code>time.Time</code>, since there is no clock.</li>
 </ul>
-<p>If your code uses one of these, keep the goroutines, locks and channels and replace the call with a few lines of your own, or write the model with the <a href="../getting-started/">Go library</a>, which runs real Go.</p>
+<p>If your code calls something that is refused, replace the call with a few lines of your own, or write the model with the <a href="../getting-started/">Go library</a>, which runs real Go.</p>
 <h2 id="which-steps-can-interleave">Which steps can interleave</h2>
 <p>A statement that reads or writes memory another goroutine can reach, or that uses a lock, a <code>WaitGroup</code>, a <code>Once</code>, a <code>Cond</code> or a channel, is a point where another goroutine can run. Everything else, such as arithmetic on local variables, runs straight through.</p>
 <p>A read and a write of shared memory are always separate steps. <code>count++</code> on a shared <code>count</code> is a read followed by a write, and another goroutine can run in between. That is how lost updates are found.</p>

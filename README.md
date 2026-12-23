@@ -137,8 +137,8 @@ Most of the language:
 - generic functions and types
 - `go`, channels, `select`, `close`, `range`
 - `sync.Mutex`, `RWMutex`, `WaitGroup`, `Once` and `Cond`, `sync/atomic`,
-  `context`, `errors`, `strings`, `strconv`, `sort`, `slices`, `fmt.Sprintf`
-  and `fmt.Errorf`
+  `context`, `errors`, `strings`, `bytes`, `strconv`, `sort`, `slices`,
+  timers and tickers, `fmt.Sprintf` and `fmt.Errorf`
 - the other packages of your own module
 
 Anything it cannot translate is refused with the file and line, and nothing is
@@ -170,10 +170,10 @@ them or need you to put a stand-in in their place:
   steps each take seconds; a real service has far too many states, so you
   check one piece at a time.
 
-Not translated yet, though they could be: the rest of the standard library
-(`bytes`, `time` beyond timeouts, `sort.Slice`, and so on), `goto`, map keys
-that hold pointers or interfaces, and a value of a generic type stored in an
-interface that has methods.
+Not translated yet, though it could be: the rest of the standard library.
+gotlaplus has its own versions of `bytes`, `context`, `errors`, `slices`,
+`sort`, `strconv`, `strings`, `sync/atomic` and `time`, each covering the
+common functions; a call to anything else is refused.
 
 ## Examples
 
@@ -221,8 +221,8 @@ it:
   visits bytes, not runes.
 - `range` over a map tries every order of the keys that were present when the
   loop started.
-- `<-time.After(...)` in a `select`, and a `context` deadline, can fire at any
-  moment. `time.Sleep` does nothing.
+- There is no clock. A timeout, a timer, a ticker or a `context` deadline can
+  fire at any moment, `time.Sleep` does nothing, and `time.Now` is refused.
 - `recover` stops a panic from any function a deferred call runs, not only
   from the deferred function itself.
 - Goroutines keep running after `main` returns, so that one stuck for ever is
@@ -230,7 +230,7 @@ it:
 - It checks that nothing bad happens. It does not check that something good
   eventually does, apart from noticing a deadlock.
 
-The translator is new. What backs it: 65 Go programs that TLC and the built-in
+The translator is new. What backs it: 68 Go programs that TLC and the built-in
 search must agree on (verdict, shortest counterexample, state count), and a
 test that damages the generated TLA+ in six ways and requires each to be
 noticed. If it gives you a wrong answer, please open an issue with the file.

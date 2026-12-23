@@ -159,7 +159,7 @@ func (ld *loader) load(files []string) (*unit, error) {
 		return nil, err
 	}
 	if _, err := ld.check(parsed[0].Name.Name, parsed, dir, true); err != nil {
-		return nil, fmt.Errorf("the Go code does not compile: %w", err)
+		return nil, fmt.Errorf("the Go code does not compile: %w\n(gotlaplus uses its own smaller versions of bytes, context, errors, slices, sort, strconv, strings, sync/atomic and time; a name one of them lacks shows up as undefined)", err)
 	}
 	return ld.units[len(ld.units)-1], nil
 }
