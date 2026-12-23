@@ -46,7 +46,7 @@ jobs:
         env:
           GOTLA_TLC_DOWNLOAD: "1"
       - name: gotlaplus check, built-in search vs TLC
-        run: go test ./internal/gosrc -count=1 -v
+        run: go test ./internal/gosrc -count=1 -timeout 40m
         env:
           GOTLA_TLC_DOWNLOAD: "1"
 

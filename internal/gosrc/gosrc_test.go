@@ -222,3 +222,36 @@ func main() {
 		t.Errorf("got %q", got)
 	}
 }
+
+// examples/check/realbugs holds concurrency bugs that open-source projects
+// found and fixed, each as two plain Go programs: bug, as the code was, and
+// fixed, with the upstream fix. Each main.go says what to expect on its
+// "// want: " line.
+func TestRealBugs(t *testing.T) {
+	files, _ := filepath.Glob(filepath.Join("..", "..", "examples", "check", "realbugs", "*", "*", "main.go"))
+	if len(files) == 0 {
+		t.Fatal("no real-bug programs")
+	}
+	for _, file := range files {
+		name := filepath.Base(filepath.Dir(filepath.Dir(file))) + "/" + filepath.Base(filepath.Dir(file))
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			src, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, rest, found := strings.Cut(string(src), "\n// want: ")
+			if !found {
+				t.Fatal("no // want: line")
+			}
+			want, _, _ := strings.Cut(rest, "\n")
+			rep, err := Check([]string{file}, Config{Engine: engine(), OutDir: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := outcome(rep); !strings.HasPrefix(got, want) {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
+	}
+}
