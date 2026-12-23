@@ -22,7 +22,10 @@ jobs:
       - name: gofmt
         run: test -z "$(gofmt -l .)"
       - name: vet
-        run: go vet ./...
+        run: |
+          # The bug halves of examples/check/realbugs are wrong on purpose,
+          # and vet says so for some of them.
+          go vet $(go list ./... | grep -v '/examples/check/realbugs/.*/bug$')
       - name: test
         run: go test ./... -count=1
       - name: race
